@@ -52,6 +52,12 @@ class ProductService
             $query->where('product_type', (string) $filters['product_type']);
         }
 
+        // Pemilih produk di form persediaan hanya butuh barang yang stoknya dilacak;
+        // jasa dan non-persediaan ditolak server ("Product is not stockable").
+        if (array_key_exists('is_stock_item', $filters)) {
+            $query->where('is_stock_item', $this->toBool($filters['is_stock_item']));
+        }
+
         // Filter kategori dari sidebar daftar produk. `category_id` diterima
         // sebagai alias karena modul laporan persediaan memakai nama itu.
         $categoryId = $filters['product_category_id'] ?? $filters['category_id'] ?? null;
