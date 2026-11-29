@@ -52,6 +52,27 @@ class ProductTest extends MasterDataTestCase
             ->assertJsonPath('data.is_active', false);
     }
 
+    public function test_product_list_can_be_filtered_by_stock_item(): void
+    {
+        $ctx = $this->setUpTenant();
+        $unit = $this->postJson('/api/master-data/units', ['code' => 'PCS', 'name' => 'Pieces', 'precision' => 0], $ctx['headers'])
+            ->assertStatus(201)->json('data');
+        $this->postJson('/api/master-data/products', [
+            'product_name' => 'Barang Stok', 'product_type' => 'goods', 'is_stock_item' => true, 'unit_id' => $unit['id'],
+        ], $ctx['headers'])->assertStatus(201);
+        $this->postJson('/api/master-data/products', [
+            'product_name' => 'Jasa Pasang', 'product_type' => 'service', 'is_stock_item' => false,
+        ], $ctx['headers'])->assertStatus(201);
+
+        $names = fn (array $query): array => collect(
+            $this->getJson('/api/master-data/products?'.http_build_query($query), $ctx['headers'])->assertStatus(200)->json('data')
+        )->pluck('product_name')->all();
+
+        $this->assertSame(['Barang Stok'], $names(['is_stock_item' => 'true']));
+        $this->assertSame(['Jasa Pasang'], $names(['is_stock_item' => 'false']));
+        $this->assertEqualsCanonicalizing(['Barang Stok', 'Jasa Pasang'], $names([]));
+    }
+
     public function test_product_list_includes_aggregated_current_stock_quantity(): void
     {
         $ctx = $this->setUpTenant();
