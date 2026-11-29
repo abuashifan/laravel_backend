@@ -109,15 +109,21 @@ class SalesOrderService
         }
         $this->ensureCustomerExists((int) $data['customer_id']);
         app(BusinessReferenceValidator::class)->paymentTerm(isset($data['payment_term_id']) ? (int) $data['payment_term_id'] : null);
+        // Mode Sederhana tanpa approval: pesanan langsung dikonfirmasi. Masih bisa diedit selama belum ada dokumen turunan.
+        $autoConfirm = $this->shouldSkipDraftApprovalOnCreate();
 
-        return DB::connection('tenant')->transaction(function () use ($company, $data) {
+        return DB::connection('tenant')->transaction(function () use ($company, $data, $autoConfirm) {
             $lines = $this->normalizeLines((array) $data['lines'], fn (array $line): array => ['quotation_line_id' => $line['quotation_line_id'] ?? null]);
             $totals = $this->calculationService->calculateDocument($lines, $data);
             $headerTotals = $totals;
             unset($headerTotals['lines']);
             $order = SalesOrder::query()->create(array_merge($this->guardedForHeader($data), $headerTotals, [
                 'order_number' => $this->documentNumberService->generate($company, DocumentType::SALES_ORDER, (string) $data['order_date']),
-                'status' => 'draft',
+                'status' => $autoConfirm ? 'confirmed' : 'draft',
+                'approved_by' => $autoConfirm ? auth()->id() : null,
+                'approved_at' => $autoConfirm ? now() : null,
+                'confirmed_by' => $autoConfirm ? auth()->id() : null,
+                'confirmed_at' => $autoConfirm ? now() : null,
                 'has_down_payment' => (bool) ($data['has_down_payment'] ?? false),
                 'created_by' => auth()->id(),
                 'updated_by' => auth()->id(),

@@ -8,6 +8,7 @@ use App\Modules\MasterData\Models\PaymentTerm;
 use App\Modules\Sales\Models\CustomerDeposit;
 use App\Modules\Sales\Models\SalesOrder;
 use App\Modules\Sales\Models\SalesQuotation;
+use App\Shared\Models\CompanyAccountingSetting;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -221,6 +222,66 @@ class SalesOrderTest extends SalesTestCase
         $this->patchJson('/api/sales/orders/'.$cancelled['id'].'/cancel', ['reason' => 'Customer cancelled'], $ctx['headers'])
             ->assertStatus(200)
             ->assertJsonPath('data.status', 'cancelled');
+    }
+
+    public function test_simple_auto_post_without_approval_creates_sales_order_already_confirmed(): void
+    {
+        $ctx = $this->setUpTenant();
+        CompanyAccountingSetting::query()->where('company_id', $ctx['company']->id)->update([
+            'transaction_workflow_mode' => 'simple_auto_post',
+            'auto_post_transactions' => true,
+            'approval_enabled' => false,
+        ]);
+
+        $order = $this->postJson('/api/sales/orders', $this->orderPayload(), $ctx['headers'])
+            ->assertStatus(201)
+            ->assertJsonPath('data.status', 'confirmed')
+            ->json('data');
+        $this->assertNotNull($order['approved_by']);
+        $this->assertNotNull($order['confirmed_by']);
+        $this->assertNotNull($order['confirmed_at']);
+
+        // Masih bisa diedit karena belum ada dokumen turunan, lalu langsung bisa dikirim.
+        $this->getJson('/api/sales/orders/'.$order['id'], $ctx['headers'])->assertJsonPath('data.is_editable', true);
+        $this->patchJson('/api/sales/orders/'.$order['id'], $this->orderPayload([
+            'customer_id' => $order['customer_id'],
+            'lines' => [['description' => 'Corrected', 'quantity' => 1, 'unit_price' => 10]],
+        ]), $ctx['headers'])->assertStatus(200)->assertJsonPath('data.status', 'confirmed');
+        $this->postJson('/api/sales/delivery-orders/from-sales-order/'.$order['id'], [], $ctx['headers'])->assertStatus(201);
+    }
+
+    public function test_sales_order_from_quotation_is_confirmed_in_simple_mode(): void
+    {
+        $ctx = $this->setUpTenant();
+        CompanyAccountingSetting::query()->where('company_id', $ctx['company']->id)->update([
+            'transaction_workflow_mode' => 'simple_auto_post',
+            'auto_post_transactions' => true,
+            'approval_enabled' => false,
+        ]);
+        $quotation = $this->postJson('/api/sales/quotations', [
+            'customer_id' => $this->createCustomer(),
+            'quotation_date' => '2026-05-20',
+            'lines' => [['description' => 'Item', 'quantity' => 1, 'unit_price' => 100]],
+        ], $ctx['headers'])->assertStatus(201)->assertJsonPath('data.status', 'approved')->json('data');
+
+        $this->postJson('/api/sales/orders/from-quotation/'.$quotation['id'], [], $ctx['headers'])
+            ->assertStatus(201)
+            ->assertJsonPath('data.status', 'confirmed');
+    }
+
+    public function test_sales_order_stays_draft_when_approval_is_enabled_even_in_simple_mode(): void
+    {
+        $ctx = $this->setUpTenant();
+        CompanyAccountingSetting::query()->where('company_id', $ctx['company']->id)->update([
+            'transaction_workflow_mode' => 'simple_auto_post',
+            'auto_post_transactions' => true,
+            'approval_enabled' => true,
+        ]);
+
+        $this->postJson('/api/sales/orders', $this->orderPayload(), $ctx['headers'])
+            ->assertStatus(201)
+            ->assertJsonPath('data.status', 'draft')
+            ->assertJsonPath('data.confirmed_by', null);
     }
 
     public function test_confirmed_sales_order_can_be_edited_until_it_has_downstream_documents(): void
