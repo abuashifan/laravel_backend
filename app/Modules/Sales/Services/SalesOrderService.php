@@ -2,6 +2,9 @@
 
 namespace App\Modules\Sales\Services;
 
+use App\Modules\Sales\Models\DeliveryOrder;
+use App\Modules\Sales\Models\ProformaInvoice;
+use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\Sales\Models\SalesOrder;
 use App\Modules\Sales\Models\SalesQuotation;
 use App\Modules\Sales\Services\Concerns\HandlesSalesDocuments;
@@ -52,7 +55,50 @@ class SalesOrderService
 
     public function find(int $id): SalesOrder
     {
-        return SalesOrder::query()->with('lines.product', 'customer', 'quotation', 'deposits', 'paymentTerm')->findOrFail($id);
+        $order = SalesOrder::query()->with('lines.product', 'customer', 'quotation', 'deposits', 'paymentTerm')->findOrFail($id);
+
+        return $this->withEditableFlag($order);
+    }
+
+    /**
+     * Pesanan draft dan disetujui boleh diedit. Pesanan yang sudah dikonfirmasi tetap boleh
+     * diedit selama belum ada pengiriman, faktur sementara, atau faktur yang bertaut: edit
+     * membuat ulang baris pesanan (ID baru), sedangkan baris pengiriman dan faktur merujuk
+     * ke baris pesanan lewat sales_order_line_id.
+     */
+    public function isEditable(SalesOrder $order): bool
+    {
+        if (in_array($order->status, ['draft', 'approved'], true)) {
+            return true;
+        }
+
+        return $order->status === 'confirmed' && ! $this->hasDownstreamDocuments($order);
+    }
+
+    public function hasDownstreamDocuments(SalesOrder $order): bool
+    {
+        return DeliveryOrder::query()->where('sales_order_id', $order->id)->exists()
+            || SalesInvoice::query()->where('sales_order_id', $order->id)->exists()
+            || ProformaInvoice::query()->where('sales_order_id', $order->id)->exists()
+            || $order->lines()->where(fn ($line) => $line->where('delivered_quantity', '>', 0)->orWhere('invoiced_quantity', '>', 0))->exists();
+    }
+
+    private function withEditableFlag(SalesOrder $order): SalesOrder
+    {
+        $order->setAttribute('is_editable', $this->isEditable($order));
+
+        return $order;
+    }
+
+    private function guardEditable(SalesOrder $order): void
+    {
+        if ($this->isEditable($order)) {
+            return;
+        }
+        if ($order->status === 'confirmed') {
+            throw ApiException::make('SALES_ORDER_HAS_DOWNSTREAM_DOCUMENTS', 'Pesanan sudah punya pengiriman atau faktur sehingga tidak bisa diedit lagi.', 422);
+        }
+        throw ApiException::make('SALES_ORDER_NOT_EDITABLE', 'Sales order status is not editable.', 422);
     }
 
     public function create(array $data): SalesOrder
@@ -87,12 +133,12 @@ class SalesOrderService
 
     public function update(SalesOrder $order, array $data): SalesOrder
     {
-        if (! in_array($order->status, ['draft', 'approved'], true)) {
-            throw ApiException::make('SALES_ORDER_NOT_EDITABLE', 'Sales order status is not editable.', 422);
-        }
+        $this->guardEditable($order);
         app(BusinessReferenceValidator::class)->paymentTerm(isset($data['payment_term_id']) ? (int) $data['payment_term_id'] : null);
 
         return DB::connection('tenant')->transaction(function () use ($order, $data) {
+            // Dicek ulang di dalam transaksi: dokumen turunan bisa saja dibuat sejak pengecekan pertama.
+            $this->guardEditable($order);
             $lines = $this->normalizeLines((array) ($data['lines'] ?? $order->lines()->get()->toArray()), fn (array $line): array => ['quotation_line_id' => $line['quotation_line_id'] ?? null]);
             $totals = $this->calculationService->calculateDocument($lines, array_merge($order->toArray(), $data));
             $headerTotals = $totals;
@@ -101,7 +147,7 @@ class SalesOrderService
             $order->lines()->delete();
             $order->lines()->createMany($totals['lines']);
 
-            return $order->refresh()->load('lines', 'customer', 'deposits', 'paymentTerm');
+            return $this->withEditableFlag($order->refresh()->load('lines', 'customer', 'deposits', 'paymentTerm'));
         });
     }
 

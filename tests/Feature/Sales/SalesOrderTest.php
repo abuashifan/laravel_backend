@@ -223,6 +223,62 @@ class SalesOrderTest extends SalesTestCase
             ->assertJsonPath('data.status', 'cancelled');
     }
 
+    public function test_confirmed_sales_order_can_be_edited_until_it_has_downstream_documents(): void
+    {
+        $ctx = $this->setUpTenant();
+        $order = $this->postJson('/api/sales/orders', $this->orderPayload(), $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/sales/orders/'.$order['id'].'/confirm', [], $ctx['headers'])->assertStatus(200);
+
+        $this->getJson('/api/sales/orders/'.$order['id'], $ctx['headers'])
+            ->assertStatus(200)
+            ->assertJsonPath('data.is_editable', true);
+
+        $this->patchJson('/api/sales/orders/'.$order['id'], $this->orderPayload([
+            'customer_id' => $order['customer_id'],
+            'lines' => [['description' => 'Corrected', 'quantity' => 3, 'unit_price' => 50]],
+        ]), $ctx['headers'])
+            ->assertStatus(200)
+            ->assertJsonPath('data.status', 'confirmed')
+            ->assertJsonPath('data.revision_no', 2)
+            ->assertJsonPath('data.lines.0.description', 'Corrected')
+            ->assertJsonPath('data.is_editable', true);
+
+        // Setelah ada pengiriman bertaut, baris pesanan dirujuk dokumen lain sehingga tidak boleh dibuat ulang.
+        $this->postJson('/api/sales/delivery-orders/from-sales-order/'.$order['id'], [], $ctx['headers'])->assertStatus(201);
+
+        $this->getJson('/api/sales/orders/'.$order['id'], $ctx['headers'])
+            ->assertStatus(200)
+            ->assertJsonPath('data.is_editable', false);
+        $this->patchJson('/api/sales/orders/'.$order['id'], $this->orderPayload([
+            'customer_id' => $order['customer_id'],
+        ]), $ctx['headers'])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 'SALES_ORDER_HAS_DOWNSTREAM_DOCUMENTS');
+    }
+
+    public function test_confirmed_sales_order_with_proforma_is_not_editable(): void
+    {
+        $ctx = $this->setUpTenant();
+        $order = $this->postJson('/api/sales/orders', $this->orderPayload(), $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/sales/orders/'.$order['id'].'/confirm', [], $ctx['headers'])->assertStatus(200);
+        $this->postJson('/api/sales/proformas/from-sales-order/'.$order['id'], [], $ctx['headers'])->assertStatus(201);
+
+        $this->patchJson('/api/sales/orders/'.$order['id'], $this->orderPayload(['customer_id' => $order['customer_id']]), $ctx['headers'])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 'SALES_ORDER_HAS_DOWNSTREAM_DOCUMENTS');
+    }
+
+    public function test_cancelled_sales_order_is_still_not_editable(): void
+    {
+        $ctx = $this->setUpTenant();
+        $order = $this->postJson('/api/sales/orders', $this->orderPayload(), $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/sales/orders/'.$order['id'].'/cancel', ['reason' => 'Customer cancelled'], $ctx['headers'])->assertStatus(200);
+
+        $this->patchJson('/api/sales/orders/'.$order['id'], $this->orderPayload(['customer_id' => $order['customer_id']]), $ctx['headers'])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 'SALES_ORDER_NOT_EDITABLE');
+    }
+
     public function test_tenant_isolation(): void
     {
         $ctxA = $this->setUpTenant();

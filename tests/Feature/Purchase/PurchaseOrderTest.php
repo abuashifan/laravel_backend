@@ -221,6 +221,50 @@ class PurchaseOrderTest extends PurchaseTestCase
             ->assertJsonPath('data.status', 'cancelled');
     }
 
+    public function test_confirmed_purchase_order_can_be_edited_until_it_has_downstream_documents(): void
+    {
+        $ctx = $this->setUpTenant();
+        $order = $this->postJson('/api/purchase/orders', $this->purchaseOrderPayload(), $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/purchase/orders/'.$order['id'].'/confirm', [], $ctx['headers'])->assertStatus(200);
+
+        $this->getJson('/api/purchase/orders/'.$order['id'], $ctx['headers'])
+            ->assertStatus(200)
+            ->assertJsonPath('data.is_editable', true);
+
+        $this->patchJson('/api/purchase/orders/'.$order['id'], $this->purchaseOrderPayload([
+            'vendor_id' => $order['vendor_id'],
+            'lines' => [['description' => 'Corrected', 'quantity' => 3, 'unit_price' => 50]],
+        ]), $ctx['headers'])
+            ->assertStatus(200)
+            ->assertJsonPath('data.status', 'confirmed')
+            ->assertJsonPath('data.revision_no', 2)
+            ->assertJsonPath('data.lines.0.description', 'Corrected')
+            ->assertJsonPath('data.is_editable', true);
+
+        // Setelah ada penerimaan barang bertaut, baris pesanan dirujuk dokumen lain sehingga tidak boleh dibuat ulang.
+        $this->postJson('/api/purchase/goods-receipts/from-purchase-order/'.$order['id'], [], $ctx['headers'])->assertStatus(201);
+
+        $this->getJson('/api/purchase/orders/'.$order['id'], $ctx['headers'])
+            ->assertStatus(200)
+            ->assertJsonPath('data.is_editable', false);
+        $this->patchJson('/api/purchase/orders/'.$order['id'], $this->purchaseOrderPayload([
+            'vendor_id' => $order['vendor_id'],
+        ]), $ctx['headers'])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 'PURCHASE_ORDER_HAS_DOWNSTREAM_DOCUMENTS');
+    }
+
+    public function test_cancelled_purchase_order_is_still_not_editable(): void
+    {
+        $ctx = $this->setUpTenant();
+        $order = $this->postJson('/api/purchase/orders', $this->purchaseOrderPayload(), $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/purchase/orders/'.$order['id'].'/cancel', ['reason' => 'Vendor cancelled'], $ctx['headers'])->assertStatus(200);
+
+        $this->patchJson('/api/purchase/orders/'.$order['id'], $this->purchaseOrderPayload(['vendor_id' => $order['vendor_id']]), $ctx['headers'])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 'PURCHASE_ORDER_NOT_EDITABLE');
+    }
+
     public function test_tenant_isolation(): void
     {
         $ctxA = $this->setUpTenant();

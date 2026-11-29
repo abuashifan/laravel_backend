@@ -2,8 +2,10 @@
 
 namespace App\Modules\Purchase\Services;
 
+use App\Modules\Purchase\Models\GoodsReceipt;
 use App\Modules\Purchase\Models\PurchaseOrder;
 use App\Modules\Purchase\Models\PurchaseRequest;
+use App\Modules\Purchase\Models\VendorBill;
 use App\Modules\Purchase\Services\Concerns\HandlesPurchaseDocuments;
 use App\Shared\Api\AppliesListQuery;
 use App\Shared\Audit\AuditLogService;
@@ -59,7 +61,49 @@ class PurchaseOrderService
 
     public function find(int $id): PurchaseOrder
     {
-        return PurchaseOrder::query()->with('lines.product', 'vendor', 'purchaseRequest', 'deposits', 'paymentTerm')->findOrFail($id);
+        $order = PurchaseOrder::query()->with('lines.product', 'vendor', 'purchaseRequest', 'deposits', 'paymentTerm')->findOrFail($id);
+
+        return $this->withEditableFlag($order);
+    }
+
+    /**
+     * Pesanan draft dan disetujui boleh diedit. Pesanan yang sudah dikonfirmasi tetap boleh
+     * diedit selama belum ada penerimaan barang atau faktur pembelian yang bertaut: edit
+     * membuat ulang baris pesanan (ID baru), sedangkan baris penerimaan dan faktur merujuk
+     * ke baris pesanan lewat purchase_order_line_id.
+     */
+    public function isEditable(PurchaseOrder $order): bool
+    {
+        if (in_array($order->status, ['draft', 'approved'], true)) {
+            return true;
+        }
+
+        return $order->status === 'confirmed' && ! $this->hasDownstreamDocuments($order);
+    }
+
+    public function hasDownstreamDocuments(PurchaseOrder $order): bool
+    {
+        return GoodsReceipt::query()->where('purchase_order_id', $order->id)->exists()
+            || VendorBill::query()->where('purchase_order_id', $order->id)->exists()
+            || $order->lines()->where(fn ($line) => $line->where('received_quantity', '>', 0)->orWhere('billed_quantity', '>', 0))->exists();
+    }
+
+    private function withEditableFlag(PurchaseOrder $order): PurchaseOrder
+    {
+        $order->setAttribute('is_editable', $this->isEditable($order));
+
+        return $order;
+    }
+
+    private function guardEditable(PurchaseOrder $order): void
+    {
+        if ($this->isEditable($order)) {
+            return;
+        }
+        if ($order->status === 'confirmed') {
+            throw ApiException::make('PURCHASE_ORDER_HAS_DOWNSTREAM_DOCUMENTS', 'Pesanan sudah punya penerimaan barang atau faktur pembelian sehingga tidak bisa diedit lagi.', 422);
+        }
+        throw ApiException::make('PURCHASE_ORDER_NOT_EDITABLE', 'Purchase order status is not editable.', 422);
     }
 
     public function create(array $data): PurchaseOrder
@@ -98,12 +142,12 @@ class PurchaseOrderService
 
     public function update(PurchaseOrder $order, array $data): PurchaseOrder
     {
-        if (! in_array($order->status, ['draft', 'approved'], true)) {
-            throw ApiException::make('PURCHASE_ORDER_NOT_EDITABLE', 'Purchase order status is not editable.', 422);
-        }
+        $this->guardEditable($order);
         app(BusinessReferenceValidator::class)->paymentTerm(isset($data['payment_term_id']) ? (int) $data['payment_term_id'] : null);
 
         return DB::connection('tenant')->transaction(function () use ($order, $data) {
+            // Dicek ulang di dalam transaksi: dokumen turunan bisa saja dibuat sejak pengecekan pertama.
+            $this->guardEditable($order);
             $lines = $this->normalizePurchaseLines((array) ($data['lines'] ?? $order->lines()->get()->toArray()), fn (array $line): array => [
                 'purchase_request_line_id' => $line['purchase_request_line_id'] ?? null,
             ]);
@@ -116,7 +160,7 @@ class PurchaseOrderService
             ]))->save();
             $order->lines()->delete();
             $order->lines()->createMany($totals['lines']);
-            $order = $order->refresh()->load('lines', 'vendor', 'deposits', 'paymentTerm');
+            $order = $this->withEditableFlag($order->refresh()->load('lines', 'vendor', 'deposits', 'paymentTerm'));
             $this->auditPurchase($this->auditLogService, 'purchase_order.updated', $order, 'order_number');
 
             return $order;
