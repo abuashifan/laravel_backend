@@ -4,6 +4,7 @@ namespace Tests\Feature\Sales;
 
 use App\Modules\Inventory\Models\StockMovement;
 use App\Modules\Sales\Models\SalesQuotation;
+use App\Shared\Models\CompanyAccountingSetting;
 use Illuminate\Support\Facades\DB;
 
 class SalesQuotationTest extends SalesTestCase
@@ -30,6 +31,46 @@ class SalesQuotationTest extends SalesTestCase
 
         $this->assertDatabaseCount('sales_quotations', 1, 'tenant');
         $this->assertDatabaseCount('sales_quotation_lines', 1, 'tenant');
+    }
+
+    public function test_simple_auto_post_without_approval_creates_quotation_already_approved(): void
+    {
+        $ctx = $this->setUpTenant();
+        CompanyAccountingSetting::query()->where('company_id', $ctx['company']->id)->update([
+            'transaction_workflow_mode' => 'simple_auto_post',
+            'auto_post_transactions' => true,
+            'approval_enabled' => false,
+        ]);
+
+        $quotation = $this->postJson('/api/sales/quotations', $this->quotationPayload(), $ctx['headers'])
+            ->assertStatus(201)
+            ->assertJsonPath('data.status', 'approved')
+            ->json('data');
+
+        $this->assertNotNull($quotation['approved_by']);
+        $this->assertNotNull($quotation['approved_at']);
+
+        // Tetap bisa diedit, lalu diterima pelanggan dan dijadikan pesanan seperti biasa.
+        $this->patchJson('/api/sales/quotations/'.$quotation['id'], $this->quotationPayload([
+            'lines' => [['description' => 'Updated', 'quantity' => 1, 'unit_price' => 50]],
+        ]), $ctx['headers'])->assertStatus(200)->assertJsonPath('data.status', 'approved');
+        $this->patchJson('/api/sales/quotations/'.$quotation['id'].'/accept', [], $ctx['headers'])
+            ->assertStatus(200)->assertJsonPath('data.status', 'accepted');
+    }
+
+    public function test_quotation_stays_draft_when_approval_is_enabled_even_in_simple_mode(): void
+    {
+        $ctx = $this->setUpTenant();
+        CompanyAccountingSetting::query()->where('company_id', $ctx['company']->id)->update([
+            'transaction_workflow_mode' => 'simple_auto_post',
+            'auto_post_transactions' => true,
+            'approval_enabled' => true,
+        ]);
+
+        $this->postJson('/api/sales/quotations', $this->quotationPayload(), $ctx['headers'])
+            ->assertStatus(201)
+            ->assertJsonPath('data.status', 'draft')
+            ->assertJsonPath('data.approved_by', null);
     }
 
     public function test_can_update_draft_quotation(): void

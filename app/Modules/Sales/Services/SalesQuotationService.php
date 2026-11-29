@@ -70,8 +70,9 @@ class SalesQuotationService
         }
 
         $this->ensureCustomerExists((int) $data['customer_id']);
+        $autoApprove = $this->shouldSkipDraftApprovalOnCreate();
 
-        return DB::connection('tenant')->transaction(function () use ($company, $data) {
+        return DB::connection('tenant')->transaction(function () use ($company, $data, $autoApprove) {
             $number = $this->documentNumberService->generate($company, DocumentType::SALES_QUOTATION, (string) $data['quotation_date']);
             $lines = $this->normalizeLines((array) $data['lines']);
             $totals = $this->calculationService->calculateDocument($lines, $data);
@@ -80,7 +81,9 @@ class SalesQuotationService
 
             $quotation = SalesQuotation::query()->create(array_merge($this->guardedForHeader($data), $headerTotals, [
                 'quotation_number' => $number,
-                'status' => 'draft',
+                'status' => $autoApprove ? 'approved' : 'draft',
+                'approved_by' => $autoApprove ? auth()->id() : null,
+                'approved_at' => $autoApprove ? now() : null,
                 'created_by' => auth()->id(),
                 'updated_by' => auth()->id(),
             ]));
@@ -88,6 +91,9 @@ class SalesQuotationService
             $quotation->lines()->createMany($totals['lines']);
             $quotation = $quotation->refresh()->load('lines', 'customer');
             $this->auditSales($this->auditLogService, 'sales_quotation.created', 'sales', $quotation, 'quotation_number');
+            if ($autoApprove) {
+                $this->auditSales($this->auditLogService, 'sales_quotation.approved', 'sales', $quotation, 'quotation_number', ['auto' => true]);
+            }
 
             return $quotation;
         });
