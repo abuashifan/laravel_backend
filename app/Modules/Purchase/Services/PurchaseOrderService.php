@@ -114,8 +114,10 @@ class PurchaseOrderService
         }
         $this->ensureVendorExists((int) $data['vendor_id']);
         app(BusinessReferenceValidator::class)->paymentTerm(isset($data['payment_term_id']) ? (int) $data['payment_term_id'] : null);
+        // Mode Sederhana tanpa approval: pesanan langsung dikonfirmasi. Masih bisa diedit selama belum ada dokumen turunan.
+        $autoConfirm = $this->shouldSkipDraftApprovalOnCreate();
 
-        return DB::connection('tenant')->transaction(function () use ($company, $data) {
+        return DB::connection('tenant')->transaction(function () use ($company, $data, $autoConfirm) {
             $lines = $this->normalizePurchaseLines((array) $data['lines'], fn (array $line): array => [
                 'purchase_request_line_id' => $line['purchase_request_line_id'] ?? null,
             ]);
@@ -124,7 +126,11 @@ class PurchaseOrderService
             unset($headerTotals['lines']);
             $order = PurchaseOrder::query()->create(array_merge($this->guardedPurchaseHeader($data), $headerTotals, [
                 'order_number' => $this->documentNumberService->generate($company, DocumentType::PURCHASE_ORDER, (string) $data['order_date']),
-                'status' => 'draft',
+                'status' => $autoConfirm ? 'confirmed' : 'draft',
+                'approved_by' => $autoConfirm ? auth()->id() : null,
+                'approved_at' => $autoConfirm ? now() : null,
+                'confirmed_by' => $autoConfirm ? auth()->id() : null,
+                'confirmed_at' => $autoConfirm ? now() : null,
                 'has_down_payment' => (bool) ($data['has_down_payment'] ?? false),
                 'created_by' => auth()->id(),
                 'updated_by' => auth()->id(),
@@ -135,6 +141,10 @@ class PurchaseOrderService
             }
             $order = $order->refresh()->load('lines', 'vendor', 'deposits', 'paymentTerm');
             $this->auditPurchase($this->auditLogService, 'purchase_order.created', $order, 'order_number');
+
+            if ($autoConfirm) {
+                $this->auditPurchase($this->auditLogService, 'purchase_order.confirmed', $order, 'order_number', ['auto' => true]);
+            }
 
             return $order;
         });

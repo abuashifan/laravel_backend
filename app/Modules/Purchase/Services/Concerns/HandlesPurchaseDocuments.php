@@ -115,6 +115,15 @@ trait HandlesPurchaseDocuments
         );
     }
 
+    /**
+     * Mode "Sederhana — Auto Post" tanpa approval: dokumen pra-transaksi tidak perlu melewati
+     * draft, approve, dan konfirmasi manual. Aturannya sama dengan auto post dokumen yang diposting.
+     */
+    private function shouldSkipDraftApprovalOnCreate(): bool
+    {
+        return $this->shouldAutoPostOnCreateAccountingWorkflow();
+    }
+
     private function shouldAutoPostOnCreateAccountingWorkflow(): bool
     {
         $company = $this->tenantContext->company();
