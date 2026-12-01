@@ -5,6 +5,7 @@ namespace Tests\Feature\Sales;
 use App\Modules\Inventory\Models\StockMovement;
 use App\Modules\Sales\Models\SalesOrder;
 use App\Modules\Sales\Models\SalesOrderLine;
+use App\Shared\Models\CompanyAccountingSetting;
 use Illuminate\Support\Facades\DB;
 
 class DeliveryOrderTest extends SalesTestCase
@@ -31,6 +32,46 @@ class DeliveryOrderTest extends SalesTestCase
             ->assertStatus(201)
             ->assertJsonPath('data.sales_order_id', $order['id'])
             ->assertJsonPath('data.lines.0.sales_order_line_id', $order['lines'][0]['id']);
+    }
+
+    public function test_simple_auto_post_without_approval_delivers_on_create(): void
+    {
+        $ctx = $this->setUpTenant();
+        CompanyAccountingSetting::query()->where('company_id', $ctx['company']->id)->update([
+            'transaction_workflow_mode' => 'simple_auto_post',
+            'auto_post_transactions' => true,
+            'approval_enabled' => false,
+        ]);
+        $order = $this->createSalesOrder($ctx, ['lines' => [['description' => 'Goods', 'quantity' => 10, 'unit_price' => 100]]]);
+
+        $delivery = $this->postJson('/api/sales/delivery-orders/from-sales-order/'.$order['id'], [
+            'lines' => [['sales_order_line_id' => $order['lines'][0]['id'], 'description' => 'Goods', 'quantity' => 4]],
+        ], $ctx['headers'])
+            ->assertStatus(201)
+            ->assertJsonPath('data.status', 'delivered')
+            ->json('data');
+
+        $this->assertNotNull($delivery['delivered_by']);
+        $this->assertNotNull($delivery['delivered_at']);
+        $this->assertSame(4.0, (float) SalesOrderLine::query()->find($order['lines'][0]['id'])->delivered_quantity);
+        $this->assertSame('partially_delivered', SalesOrder::query()->find($order['id'])->status);
+    }
+
+    public function test_delivery_order_stays_draft_when_approval_is_enabled_even_in_simple_mode(): void
+    {
+        $ctx = $this->setUpTenant();
+        CompanyAccountingSetting::query()->where('company_id', $ctx['company']->id)->update([
+            'transaction_workflow_mode' => 'simple_auto_post',
+            'auto_post_transactions' => true,
+            'approval_enabled' => true,
+        ]);
+        $order = $this->createSalesOrder($ctx);
+
+        $this->postJson('/api/sales/delivery-orders/from-sales-order/'.$order['id'], [], $ctx['headers'])
+            ->assertStatus(201)
+            ->assertJsonPath('data.status', 'draft')
+            ->assertJsonPath('data.delivered_by', null);
+        $this->assertSame(0.0, (float) SalesOrderLine::query()->find($order['lines'][0]['id'])->delivered_quantity);
     }
 
     public function test_partial_delivery_works(): void
