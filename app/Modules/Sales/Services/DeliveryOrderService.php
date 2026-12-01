@@ -86,15 +86,20 @@ class DeliveryOrderService
         }
         $this->ensureCustomerExists((int) $data['customer_id']);
         $this->validateRemainingQuantities((array) $data['lines']);
+        // Mode Sederhana tanpa approval: pengiriman langsung terkirim saat disimpan (stok keluar dan
+        // jumlah terkirim di pesanan ikut diperbarui). Kalau gagal (mis. gudang atau stok), seluruh
+        // pembuatan dibatalkan supaya tidak ada draft setengah jadi.
+        $autoDeliver = $this->shouldSkipDraftApprovalOnCreate();
 
-        return DB::connection('tenant')->transaction(function () use ($company, $data) {
+        return DB::connection('tenant')->transaction(function () use ($company, $data, $autoDeliver) {
             $deliveryOrder = DeliveryOrder::query()->create(array_merge($this->guardedForHeader($data), [
                 'delivery_number' => $this->documentNumberService->generate($company, DocumentType::DELIVERY_ORDER, (string) $data['delivery_date']),
                 'status' => 'draft', 'created_by' => auth()->id(), 'updated_by' => auth()->id(),
             ]));
             $deliveryOrder->lines()->createMany($this->normalizeDeliveryLines((array) $data['lines'], $data['warehouse_id'] ?? null));
+            $deliveryOrder = $deliveryOrder->refresh()->load('lines', 'customer', 'salesOrder');
 
-            return $deliveryOrder->refresh()->load('lines', 'customer', 'salesOrder');
+            return $autoDeliver ? $this->deliver($deliveryOrder) : $deliveryOrder;
         });
     }
 
