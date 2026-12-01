@@ -35,6 +35,11 @@ class AccountsReceivableController extends Controller
         return $this->successResponse($this->ledgerService->ledgerByInvoice($invoiceId, request()->only(['start_date', 'end_date'])), 'AR invoice ledger retrieved successfully');
     }
 
+    public function customerInvoiceHistory(Request $request, int $customerId): JsonResponse
+    {
+        return $this->successResponse($this->ledgerService->invoiceHistoryByCustomer($customerId, $request->only(['start_date', 'end_date'])), 'AR invoice history retrieved successfully');
+    }
+
     public function openInvoices(Request $request): JsonResponse
     {
         return $this->successResponse($this->ledgerService->openInvoices($request->query()), 'Open invoices retrieved successfully');

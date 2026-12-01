@@ -15,18 +15,94 @@ class ARSubsidiaryLedgerService
     public function ledgerByCustomer(int $customerId, array $filters = []): array
     {
         $filters['customer_id'] = $customerId;
+        $opening = $this->openingBalance($filters);
 
         return [
             'customer_id' => $customerId,
-            'movements' => $this->calculateRunningBalance($this->movements($filters)),
+            'opening_balance' => $opening,
+            'movements' => $this->calculateRunningBalance($this->movements($filters), $opening),
         ];
     }
 
     public function ledgerByInvoice(int $invoiceId, array $filters = []): array
     {
+        $filters = ['invoice_id' => $invoiceId] + $filters;
+        $opening = $this->openingBalance($filters);
+
         return [
             'invoice_id' => $invoiceId,
-            'movements' => $this->calculateRunningBalance($this->movements(['invoice_id' => $invoiceId] + $filters)),
+            'opening_balance' => $opening,
+            'movements' => $this->calculateRunningBalance($this->movements($filters), $opening),
+        ];
+    }
+
+    /**
+     * Riwayat piutang satu pelanggan dikelompokkan per faktur. Dengan filter tanggal, tiap faktur
+     * membawa saldo awal (sisa sebelum periode) lalu mutasi di dalam periode. Faktur yang sudah
+     * lunas sebelum periode dan tidak bergerak di dalamnya tidak ditampilkan.
+     */
+    public function invoiceHistoryByCustomer(int $customerId, array $filters = []): array
+    {
+        $start = $filters['start_date'] ?? null;
+        $end = $this->endDate($filters);
+        $rows = collect($this->movements(array_filter(['customer_id' => $customerId, 'end_date' => $end])));
+        $invoices = SalesInvoice::query()
+            ->whereIn('id', $rows->pluck('invoice_id')->filter()->unique()->values()->all())
+            ->get()
+            ->keyBy('id');
+
+        $groups = $rows
+            ->groupBy(fn (array $row): int => (int) ($row['invoice_id'] ?? 0))
+            ->map(function (Collection $group, int $invoiceId) use ($start, $invoices): ?array {
+                $before = $start ? $group->filter(fn (array $row): bool => $row['date'] < $start) : collect();
+                $inPeriod = $start ? $group->filter(fn (array $row): bool => $row['date'] >= $start)->values() : $group->values();
+                $opening = $this->netAmount($before);
+                if ($inPeriod->isEmpty() && abs($opening) < 0.005) {
+                    return null;
+                }
+
+                $movements = $this->calculateRunningBalance($inPeriod->all(), $opening);
+                $payments = $inPeriod->whereIn('document_type', ['sales_receipt', 'customer_deposit_allocation']);
+                $invoice = $invoices->get($invoiceId);
+
+                return [
+                    'invoice_id' => $invoice?->id,
+                    'invoice_number' => $invoice?->invoice_number,
+                    'invoice_date' => optional($invoice?->invoice_date)->toDateString(),
+                    'due_date' => optional($invoice?->due_date)->toDateString(),
+                    'status' => $invoice?->status,
+                    'grand_total' => round((float) ($invoice?->grand_total ?? 0), 2),
+                    'opening_balance' => $opening,
+                    'invoiced_amount' => round((float) $inPeriod->where('document_type', 'sales_invoice')->sum('debit'), 2),
+                    'payment_count' => $payments->count(),
+                    'paid_amount' => round((float) $payments->sum('credit'), 2),
+                    'returned_amount' => round((float) $inPeriod->where('document_type', 'sales_return')->sum('credit'), 2),
+                    'closing_balance' => $movements === [] ? $opening : end($movements)['balance'],
+                    'last_payment_date' => $payments->max('date'),
+                    'movements' => $movements,
+                ];
+            })
+            ->filter()
+            ->sortBy(fn (array $row): string => ($row['invoice_id'] === null ? '9' : '0').($row['invoice_date'] ?? '').'-'.str_pad((string) $row['invoice_id'], 12, '0', STR_PAD_LEFT))
+            ->values();
+
+        $sum = fn (string $key): float => round((float) $groups->sum($key), 2);
+
+        return [
+            'customer_id' => $customerId,
+            'customer_name' => $rows->first()['customer_name'] ?? null,
+            'start_date' => $start,
+            'end_date' => $end,
+            'totals' => [
+                'invoice_count' => $groups->whereNotNull('invoice_id')->count(),
+                'opening_balance' => $sum('opening_balance'),
+                'invoiced_amount' => $sum('invoiced_amount'),
+                'payment_count' => (int) $groups->sum('payment_count'),
+                'paid_amount' => $sum('paid_amount'),
+                'returned_amount' => $sum('returned_amount'),
+                'closing_balance' => $sum('closing_balance'),
+            ],
+            'invoices' => $groups->all(),
         ];
     }
 
@@ -148,9 +224,9 @@ class ARSubsidiaryLedgerService
             ->all();
     }
 
-    public function calculateRunningBalance(array $movements): array
+    public function calculateRunningBalance(array $movements, float $openingBalance = 0.0): array
     {
-        $balance = 0.0;
+        $balance = round($openingBalance, 2);
 
         return array_map(function (array $movement) use (&$balance): array {
             $balance = round($balance + (float) $movement['debit'] - (float) $movement['credit'], 2);
@@ -180,7 +256,7 @@ class ARSubsidiaryLedgerService
                 $invoice->ar_account_id,
                 $invoice->arAccount?->account_code,
                 $invoice->arAccount?->account_name,
-            ))
+            ) + ['invoice_id' => $invoice->id])
             ->all();
     }
 
@@ -197,7 +273,7 @@ class ARSubsidiaryLedgerService
                 ->whereHas('lines', fn ($lines) => $lines->where('sales_invoice_id', $id))
                 ->orWhere(fn ($legacy) => $legacy->whereDoesntHave('lines')->where('sales_invoice_id', $id))))
             ->when($filters['start_date'] ?? null, fn ($query, $date) => $query->where('receipt_date', '>=', $date))
-            ->when($this->endDate($filters), fn ($query, $date) => $query->where('receipt_date', '<=', $date))
+            ->when($this->endBefore($filters), fn ($query, $date) => $query->where('receipt_date', '<', $date))
             ->get()
             ->flatMap(function (SalesReceipt $receipt) use ($filterId) {
                 $allocations = $receipt->lines->isEmpty()
@@ -257,7 +333,7 @@ class ARSubsidiaryLedgerService
             ->when($filters['customer_id'] ?? null, fn ($query, $customerId) => $query->whereHas('salesInvoice', fn ($invoice) => $invoice->where('customer_id', $customerId)))
             ->when($filters['invoice_id'] ?? null, fn ($query, $invoiceId) => $query->where('sales_invoice_id', $invoiceId))
             ->when($filters['start_date'] ?? null, fn ($query, $date) => $query->where('allocation_date', '>=', $date))
-            ->when($this->endDate($filters), fn ($query, $date) => $query->where('allocation_date', '<=', $date))
+            ->when($this->endBefore($filters), fn ($query, $date) => $query->where('allocation_date', '<', $date))
             ->get()
             ->map(function (CustomerDepositAllocation $allocation): array {
                 $invoice = $allocation->salesInvoice;
@@ -292,7 +368,7 @@ class ARSubsidiaryLedgerService
             ->when($filters['customer_id'] ?? null, fn ($query, $customerId) => $query->where('customer_id', $customerId))
             ->when($filters['invoice_id'] ?? null, fn ($query, $invoiceId) => $query->where('sales_invoice_id', $invoiceId))
             ->when($filters['start_date'] ?? null, fn ($query, $date) => $query->where('return_date', '>=', $date))
-            ->when($this->endDate($filters), fn ($query, $date) => $query->where('return_date', '<=', $date))
+            ->when($this->endBefore($filters), fn ($query, $date) => $query->where('return_date', '<', $date))
             ->get()
             ->map(function (SalesReturn $return): array {
                 $invoice = $return->salesInvoice;
@@ -328,7 +404,7 @@ class ARSubsidiaryLedgerService
             ->when($filters['status'] ?? null, fn ($query, $status) => $query->where('status', $status))
             ->when($filters['salesperson_id'] ?? null, fn ($query, $salespersonId) => $query->where('salesperson_id', $salespersonId))
             ->when($filters['start_date'] ?? null, fn ($query, $date) => $query->where('invoice_date', '>=', $date))
-            ->when($this->endDate($filters), fn ($query, $date) => $query->where('invoice_date', '<=', $date));
+            ->when($this->endBefore($filters), fn ($query, $date) => $query->where('invoice_date', '<', $date));
     }
 
     private function movement(?string $date, ?int $customerId, ?string $customerName, string $documentType, int $documentId, ?string $documentNumber, string $description, float $debit, float $credit, string $sourceType, int $sourceId, int|string|null $arAccountId = null, ?string $arAccountCode = null, ?string $arAccountName = null): array
@@ -350,6 +426,39 @@ class ARSubsidiaryLedgerService
             'ar_account_code' => $arAccountCode,
             'ar_account_name' => $arAccountName,
         ];
+    }
+
+    /**
+     * Sisa piutang sebelum tanggal awal filter, supaya saldo berjalan dalam periode tetap benar.
+     */
+    private function openingBalance(array $filters): float
+    {
+        $start = $filters['start_date'] ?? null;
+        if (! $start) {
+            return 0.0;
+        }
+
+        $before = $filters;
+        unset($before['start_date'], $before['as_of_date']);
+        $before['end_date'] = CarbonImmutable::parse($start)->subDay()->toDateString();
+
+        return $this->netAmount(collect($this->movements($before)));
+    }
+
+    private function netAmount(Collection $rows): float
+    {
+        return round((float) $rows->sum(fn (array $row): float => (float) $row['debit'] - (float) $row['credit']), 2);
+    }
+
+    /**
+     * Batas akhir eksklusif (hari setelah end_date). Kolom tanggal di SQLite tersimpan sebagai
+     * "Y-m-d 00:00:00", jadi "<= Y-m-d" akan membuang transaksi pada hari terakhir itu.
+     */
+    private function endBefore(array $filters): ?string
+    {
+        $end = $this->endDate($filters);
+
+        return $end ? CarbonImmutable::parse($end)->addDay()->toDateString() : null;
     }
 
     private function endDate(array $filters): ?string

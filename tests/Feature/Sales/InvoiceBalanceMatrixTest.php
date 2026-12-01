@@ -122,6 +122,60 @@ class InvoiceBalanceMatrixTest extends TenantTestCase
         $this->assertSame(350.0, (float) $movements->last()['balance']);
     }
 
+    public function test_customer_invoice_history_groups_payments_per_invoice_and_carries_opening_balance(): void
+    {
+        $invoiceA = $this->postInvoice(1000.0);
+        $invoiceB = $this->postInvoice(500.0);
+        $this->postReceipt($invoiceA, 300.0, '2026-05-20');
+        $this->postReceipt($invoiceB, 500.0, '2026-05-25');
+        $this->postReceipt($invoiceA, 200.0, '2026-06-10');
+
+        $all = $this->getJson('/api/sales/ar/customers/'.$this->customer->id.'/invoice-history', $this->headers)
+            ->assertOk()
+            ->json('data');
+        $this->assertSame(2, $all['totals']['invoice_count']);
+        $rowA = collect($all['invoices'])->firstWhere('invoice_id', $invoiceA->id);
+        $this->assertSame(2, $rowA['payment_count']);
+        $this->assertSame(500.0, (float) $rowA['paid_amount']);
+        $this->assertSame(500.0, (float) $rowA['closing_balance']);
+        $this->assertSame(0.0, (float) collect($all['invoices'])->firstWhere('invoice_id', $invoiceB->id)['closing_balance']);
+
+        // Periode Juni: faktur B sudah lunas di Mei dan tidak bergerak, jadi tidak tampil.
+        $june = $this->getJson('/api/sales/ar/customers/'.$this->customer->id.'/invoice-history?start_date=2026-06-01', $this->headers)
+            ->assertOk()
+            ->json('data');
+        $this->assertCount(1, $june['invoices']);
+        $this->assertSame($invoiceA->id, $june['invoices'][0]['invoice_id']);
+        $this->assertSame(700.0, (float) $june['invoices'][0]['opening_balance']);
+        $this->assertSame(1, $june['invoices'][0]['payment_count']);
+        $this->assertSame(500.0, (float) $june['invoices'][0]['closing_balance']);
+        $this->assertSame(500.0, (float) $june['totals']['closing_balance']);
+
+        // Tanggal akhir ikut dihitung: pembayaran pada 10 Juni tetap muncul bila periode berakhir 10 Juni.
+        $untilPayment = $this->getJson('/api/sales/ar/customers/'.$this->customer->id.'/invoice-history?start_date=2026-06-01&end_date=2026-06-10', $this->headers)
+            ->assertOk()
+            ->json('data');
+        $this->assertSame(1, $untilPayment['invoices'][0]['payment_count']);
+        $beforePayment = $this->getJson('/api/sales/ar/invoices/'.$invoiceA->id.'/ledger?end_date=2026-06-09', $this->headers)
+            ->assertOk()
+            ->json('data.movements');
+        $this->assertSame(700.0, (float) collect($beforePayment)->last()['balance']);
+
+        // Buku besar pelanggan dan faktur dengan tanggal awal membawa saldo sebelum periode.
+        $customerLedger = $this->getJson('/api/sales/ar/customers/'.$this->customer->id.'/ledger?start_date=2026-06-01', $this->headers)
+            ->assertOk()
+            ->json('data');
+        $this->assertSame(700.0, (float) $customerLedger['opening_balance']);
+        $this->assertSame(500.0, (float) collect($customerLedger['movements'])->last()['balance']);
+
+        $invoiceLedger = $this->getJson('/api/sales/ar/invoices/'.$invoiceA->id.'/ledger?start_date=2026-06-01', $this->headers)
+            ->assertOk()
+            ->json('data');
+        $this->assertSame(700.0, (float) $invoiceLedger['opening_balance']);
+        $this->assertCount(1, $invoiceLedger['movements']);
+        $this->assertSame(500.0, (float) $invoiceLedger['movements'][0]['balance']);
+    }
+
     // -----------------------------------------------------------------------
     // Scenario 5 — Partial return: returned_amount naik, balance berkurang
     // -----------------------------------------------------------------------
@@ -273,11 +327,11 @@ class InvoiceBalanceMatrixTest extends TenantTestCase
      * Buat dan post receipt untuk invoice dengan amount tertentu.
      * Gunakan sales_invoice_id (bukan lines array) agar service auto-buat line.
      */
-    private function postReceipt(SalesInvoice $invoice, float $amount): void
+    private function postReceipt(SalesInvoice $invoice, float $amount, string $date = '2026-05-20'): void
     {
         $receipt = $this->postJson('/api/sales/receipts', [
             'customer_id' => $this->customer->id,
-            'receipt_date' => '2026-05-20',
+            'receipt_date' => $date,
             'amount' => $amount,
             'cash_bank_account_id' => $this->accounts['cash'],
             'sales_invoice_id' => $invoice->id,
