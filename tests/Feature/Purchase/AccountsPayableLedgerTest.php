@@ -120,6 +120,113 @@ class AccountsPayableLedgerTest extends PurchaseTestCase
             ->assertJsonPath('data.total', 192);
     }
 
+    public function test_vendor_bill_history_groups_payments_per_bill_and_carries_opening_balance(): void
+    {
+        $ctx = $this->setUpTenant();
+        $accounts = $this->seedPurchaseMappings();
+        $vendorId = $this->createVendor();
+
+        $makeBill = function (string $date) use ($ctx, $vendorId): array {
+            $bill = $this->postJson('/api/purchase/bills', $this->vendorBillPayload([
+                'vendor_id' => $vendorId,
+                'bill_date' => $date,
+                'is_taxable' => false,
+            ]), $ctx['headers'])->assertStatus(201)->json('data');
+            $this->patchJson('/api/purchase/bills/'.$bill['id'].'/post', [], $ctx['headers'])->assertStatus(200);
+
+            return $bill;
+        };
+        $pay = function (array $bill, float $amount, string $date) use ($ctx, $vendorId, $accounts): void {
+            $payment = $this->postJson('/api/purchase/payments', [
+                'vendor_id' => $vendorId,
+                'vendor_bill_id' => $bill['id'],
+                'payment_date' => $date,
+                'cash_bank_account_id' => $accounts['cash'],
+                'amount' => $amount,
+            ], $ctx['headers'])->assertStatus(201)->json('data');
+            $this->patchJson('/api/purchase/payments/'.$payment['id'].'/post', [], $ctx['headers'])->assertStatus(200);
+        };
+
+        $billA = $makeBill('2026-05-20'); // 222 (baris bawaan sudah kena pajak 11%)
+        $billB = $makeBill('2026-05-21'); // 222
+        $pay($billA, 60, '2026-05-20');
+        $pay($billB, 222, '2026-05-25');
+        $pay($billA, 40, '2026-06-10');
+
+        $all = $this->getJson('/api/purchase/ap/vendors/'.$vendorId.'/bill-history', $ctx['headers'])
+            ->assertOk()
+            ->json('data');
+        $this->assertSame(2, $all['totals']['bill_count']);
+        $rowA = collect($all['bills'])->firstWhere('bill_id', $billA['id']);
+        $this->assertSame(2, $rowA['payment_count']);
+        $this->assertSame(100.0, (float) $rowA['paid_amount']);
+        $this->assertSame(122.0, (float) $rowA['closing_balance']);
+        $this->assertSame(0.0, (float) collect($all['bills'])->firstWhere('bill_id', $billB['id'])['closing_balance']);
+
+        // Periode Juni: faktur B sudah lunas di Mei dan tidak bergerak, jadi tidak tampil.
+        $june = $this->getJson('/api/purchase/ap/vendors/'.$vendorId.'/bill-history?start_date=2026-06-01', $ctx['headers'])
+            ->assertOk()
+            ->json('data');
+        $this->assertCount(1, $june['bills']);
+        $this->assertSame($billA['id'], $june['bills'][0]['bill_id']);
+        $this->assertSame(162.0, (float) $june['bills'][0]['opening_balance']);
+        $this->assertSame(1, $june['bills'][0]['payment_count']);
+        $this->assertSame(122.0, (float) $june['bills'][0]['closing_balance']);
+        $this->assertSame(122.0, (float) $june['totals']['closing_balance']);
+
+        // Tanggal akhir ikut dihitung: pembayaran 10 Juni tetap muncul bila periode berakhir 10 Juni.
+        $untilPayment = $this->getJson('/api/purchase/ap/vendors/'.$vendorId.'/bill-history?start_date=2026-06-01&end_date=2026-06-10', $ctx['headers'])
+            ->assertOk()
+            ->json('data');
+        $this->assertSame(1, $untilPayment['bills'][0]['payment_count']);
+
+        $vendorLedger = $this->getJson('/api/purchase/ap/vendors/'.$vendorId.'/ledger?start_date=2026-06-01', $ctx['headers'])
+            ->assertOk()
+            ->json('data');
+        $this->assertSame(162.0, (float) $vendorLedger['opening_balance']);
+        $this->assertSame(122.0, (float) collect($vendorLedger['movements'])->last()['balance']);
+
+        $billLedger = $this->getJson('/api/purchase/ap/bills/'.$billA['id'].'/ledger?start_date=2026-06-01', $ctx['headers'])
+            ->assertOk()
+            ->json('data');
+        $this->assertSame(162.0, (float) $billLedger['opening_balance']);
+        $this->assertCount(1, $billLedger['movements']);
+        $this->assertSame(122.0, (float) $billLedger['movements'][0]['balance']);
+    }
+
+    public function test_bill_ledger_names_the_vendor_deposit_that_paid_the_bill(): void
+    {
+        $ctx = $this->setUpTenant();
+        $accounts = $this->seedPurchaseMappings();
+        $vendorId = $this->createVendor();
+
+        $bill = $this->postJson('/api/purchase/bills', $this->vendorBillPayload([
+            'vendor_id' => $vendorId,
+            'is_taxable' => false,
+        ]), $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/purchase/bills/'.$bill['id'].'/post', [], $ctx['headers'])->assertStatus(200);
+
+        $deposit = $this->postJson('/api/purchase/vendor-deposits', [
+            'vendor_id' => $vendorId,
+            'deposit_date' => '2026-05-20',
+            'cash_bank_account_id' => $accounts['cash'],
+            'amount' => 50,
+        ], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/purchase/vendor-deposits/'.$deposit['id'].'/post', [], $ctx['headers'])->assertStatus(200);
+        $this->postJson('/api/purchase/vendor-deposits/'.$deposit['id'].'/allocate-to-bill/'.$bill['id'], ['amount' => 50], $ctx['headers'])->assertStatus(200);
+
+        $movements = collect($this->getJson('/api/purchase/ap/bills/'.$bill['id'].'/ledger', $ctx['headers'])
+            ->assertOk()
+            ->json('data.movements'));
+
+        $allocation = $movements->firstWhere('document_type', 'vendor_deposit_allocation');
+        $this->assertNotNull($allocation);
+        $this->assertNotSame($bill['bill_number'], $allocation['document_number']);
+        $this->assertSame($deposit['deposit_number'], $allocation['document_number']);
+        $this->assertStringContainsString((string) $allocation['document_number'], (string) $allocation['description']);
+        $this->assertSame(172.0, (float) $movements->last()['balance']);
+    }
+
     public function test_reconciliation_uses_vendor_bill_payable_snapshots_across_multiple_ap_accounts(): void
     {
         $ctx = $this->setUpTenant();

@@ -15,18 +15,94 @@ class APSubsidiaryLedgerService
     public function ledgerByVendor(int $vendorId, array $filters = []): array
     {
         $filters['vendor_id'] = $vendorId;
+        $opening = $this->openingBalance($filters);
 
         return [
             'vendor_id' => $vendorId,
-            'movements' => $this->calculateRunningBalance($this->movements($filters)),
+            'opening_balance' => $opening,
+            'movements' => $this->calculateRunningBalance($this->movements($filters), $opening),
         ];
     }
 
-    public function ledgerByBill(int $billId): array
+    public function ledgerByBill(int $billId, array $filters = []): array
     {
+        $filters = ['bill_id' => $billId] + $filters;
+        $opening = $this->openingBalance($filters);
+
         return [
             'bill_id' => $billId,
-            'movements' => $this->calculateRunningBalance($this->movements(['bill_id' => $billId])),
+            'opening_balance' => $opening,
+            'movements' => $this->calculateRunningBalance($this->movements($filters), $opening),
+        ];
+    }
+
+    /**
+     * Riwayat utang satu pemasok dikelompokkan per faktur pembelian. Dengan filter tanggal, tiap faktur
+     * membawa saldo awal (sisa sebelum periode) lalu mutasi di dalam periode. Faktur yang sudah
+     * lunas sebelum periode dan tidak bergerak di dalamnya tidak ditampilkan.
+     */
+    public function billHistoryByVendor(int $vendorId, array $filters = []): array
+    {
+        $start = $filters['start_date'] ?? null;
+        $end = $this->endDate($filters);
+        $rows = collect($this->movements(array_filter(['vendor_id' => $vendorId, 'end_date' => $end])));
+        $bills = VendorBill::query()
+            ->whereIn('id', $rows->pluck('bill_id')->filter()->unique()->values()->all())
+            ->get()
+            ->keyBy('id');
+
+        $groups = $rows
+            ->groupBy(fn (array $row): int => (int) ($row['bill_id'] ?? 0))
+            ->map(function (Collection $group, int $billId) use ($start, $bills): ?array {
+                $before = $start ? $group->filter(fn (array $row): bool => $row['date'] < $start) : collect();
+                $inPeriod = $start ? $group->filter(fn (array $row): bool => $row['date'] >= $start)->values() : $group->values();
+                $opening = $this->netAmount($before);
+                if ($inPeriod->isEmpty() && abs($opening) < 0.005) {
+                    return null;
+                }
+
+                $movements = $this->calculateRunningBalance($inPeriod->all(), $opening);
+                $payments = $inPeriod->whereIn('document_type', ['vendor_payment', 'vendor_deposit_allocation']);
+                $bill = $bills->get($billId);
+
+                return [
+                    'bill_id' => $bill?->id,
+                    'bill_number' => $bill?->bill_number,
+                    'bill_date' => optional($bill?->bill_date)->toDateString(),
+                    'due_date' => optional($bill?->due_date)->toDateString(),
+                    'status' => $bill?->status,
+                    'grand_total' => round((float) ($bill?->grand_total ?? 0), 2),
+                    'opening_balance' => $opening,
+                    'billed_amount' => round((float) $inPeriod->where('document_type', 'vendor_bill')->sum('credit'), 2),
+                    'payment_count' => $payments->count(),
+                    'paid_amount' => round((float) $payments->sum('debit'), 2),
+                    'returned_amount' => round((float) $inPeriod->where('document_type', 'purchase_return')->sum('debit'), 2),
+                    'closing_balance' => $movements === [] ? $opening : end($movements)['balance'],
+                    'last_payment_date' => $payments->max('date'),
+                    'movements' => $movements,
+                ];
+            })
+            ->filter()
+            ->sortBy(fn (array $row): string => ($row['bill_id'] === null ? '9' : '0').($row['bill_date'] ?? '').'-'.str_pad((string) $row['bill_id'], 12, '0', STR_PAD_LEFT))
+            ->values();
+
+        $sum = fn (string $key): float => round((float) $groups->sum($key), 2);
+
+        return [
+            'vendor_id' => $vendorId,
+            'vendor_name' => $rows->first()['vendor_name'] ?? null,
+            'start_date' => $start,
+            'end_date' => $end,
+            'totals' => [
+                'bill_count' => $groups->whereNotNull('bill_id')->count(),
+                'opening_balance' => $sum('opening_balance'),
+                'billed_amount' => $sum('billed_amount'),
+                'payment_count' => (int) $groups->sum('payment_count'),
+                'paid_amount' => $sum('paid_amount'),
+                'returned_amount' => $sum('returned_amount'),
+                'closing_balance' => $sum('closing_balance'),
+            ],
+            'bills' => $groups->all(),
         ];
     }
 
@@ -147,9 +223,9 @@ class APSubsidiaryLedgerService
             ->all();
     }
 
-    public function calculateRunningBalance(array $movements): array
+    public function calculateRunningBalance(array $movements, float $openingBalance = 0.0): array
     {
-        $balance = 0.0;
+        $balance = round($openingBalance, 2);
 
         return array_map(function (array $movement) use (&$balance): array {
             $balance = round($balance + (float) $movement['credit'] - (float) $movement['debit'], 2);
@@ -179,7 +255,7 @@ class APSubsidiaryLedgerService
                 $bill->ap_account_id,
                 $bill->apAccount?->account_code,
                 $bill->apAccount?->account_name,
-            ))
+            ) + ['bill_id' => $bill->id])
             ->all();
     }
 
@@ -196,7 +272,7 @@ class APSubsidiaryLedgerService
                 ->whereHas('lines', fn ($lines) => $lines->where('vendor_bill_id', $id))
                 ->orWhere(fn ($legacy) => $legacy->whereDoesntHave('lines')->where('vendor_bill_id', $id))))
             ->when($filters['start_date'] ?? null, fn ($query, $date) => $query->where('payment_date', '>=', $date))
-            ->when($this->endDate($filters), fn ($query, $date) => $query->where('payment_date', '<=', $date))
+            ->when($this->endBefore($filters), fn ($query, $date) => $query->where('payment_date', '<', $date))
             ->get()
             ->flatMap(function (VendorPayment $payment) use ($filterId) {
                 $allocations = $payment->lines->isEmpty()
@@ -249,14 +325,14 @@ class APSubsidiaryLedgerService
     private function depositAllocationMovements(array $filters): array
     {
         return VendorDepositAllocation::query()
-            ->with('vendorBill.vendor', 'vendorBill.apAccount')
+            ->with('vendorBill.vendor', 'vendorBill.apAccount', 'vendorDeposit')
             ->where('status', 'posted')
             ->whereNull('voided_at')
             ->whereHas('vendorBill', fn ($query) => $query->whereNotIn('status', ['void'])->whereNotNull('posted_at'))
             ->when($filters['vendor_id'] ?? null, fn ($query, $vendorId) => $query->whereHas('vendorBill', fn ($bill) => $bill->where('vendor_id', $vendorId)))
             ->when($filters['bill_id'] ?? null, fn ($query, $billId) => $query->where('vendor_bill_id', $billId))
             ->when($filters['start_date'] ?? null, fn ($query, $date) => $query->where('allocation_date', '>=', $date))
-            ->when($this->endDate($filters), fn ($query, $date) => $query->where('allocation_date', '<=', $date))
+            ->when($this->endBefore($filters), fn ($query, $date) => $query->where('allocation_date', '<', $date))
             ->get()
             ->map(function (VendorDepositAllocation $allocation): array {
                 $bill = $allocation->vendorBill;
@@ -267,8 +343,9 @@ class APSubsidiaryLedgerService
                     $bill?->vendor?->name,
                     'vendor_deposit_allocation',
                     $allocation->id,
-                    $bill?->bill_number,
-                    'Vendor deposit allocation '.$bill?->bill_number,
+                    // Nomor deposit pemasok, supaya riwayat per faktur menunjukkan faktur dibayar dari deposit mana.
+                    $allocation->vendorDeposit?->deposit_number ?? $bill?->bill_number,
+                    'Vendor deposit '.($allocation->vendorDeposit?->deposit_number ?? '').' applied to '.$bill?->bill_number,
                     (float) $allocation->allocated_amount,
                     0.0,
                     'vendor_deposit_allocation',
@@ -290,7 +367,7 @@ class APSubsidiaryLedgerService
             ->when($filters['vendor_id'] ?? null, fn ($query, $vendorId) => $query->where('vendor_id', $vendorId))
             ->when($filters['bill_id'] ?? null, fn ($query, $billId) => $query->where('vendor_bill_id', $billId))
             ->when($filters['start_date'] ?? null, fn ($query, $date) => $query->where('return_date', '>=', $date))
-            ->when($this->endDate($filters), fn ($query, $date) => $query->where('return_date', '<=', $date))
+            ->when($this->endBefore($filters), fn ($query, $date) => $query->where('return_date', '<', $date))
             ->get()
             ->map(fn (PurchaseReturn $return): array => $this->movement(
                 optional($return->return_date)->toDateString(),
@@ -322,7 +399,7 @@ class APSubsidiaryLedgerService
             ->when($filters['status'] ?? null, fn ($query, $status) => $query->where('status', $status))
             ->when($filters['buyer_id'] ?? null, fn ($query, $buyerId) => $query->where('buyer_id', $buyerId))
             ->when($filters['start_date'] ?? null, fn ($query, $date) => $query->where('bill_date', '>=', $date))
-            ->when($this->endDate($filters), fn ($query, $date) => $query->where('bill_date', '<=', $date));
+            ->when($this->endBefore($filters), fn ($query, $date) => $query->where('bill_date', '<', $date));
     }
 
     private function movement(?string $date, ?int $vendorId, ?string $vendorName, string $documentType, int $documentId, ?string $documentNumber, string $description, float $debit, float $credit, string $sourceType, int $sourceId, ?int $apAccountId = null, ?string $apAccountCode = null, ?string $apAccountName = null): array
@@ -344,6 +421,39 @@ class APSubsidiaryLedgerService
             'ap_account_code' => $apAccountCode,
             'ap_account_name' => $apAccountName,
         ];
+    }
+
+    /**
+     * Sisa utang sebelum tanggal awal filter, supaya saldo berjalan dalam periode tetap benar.
+     */
+    private function openingBalance(array $filters): float
+    {
+        $start = $filters['start_date'] ?? null;
+        if (! $start) {
+            return 0.0;
+        }
+
+        $before = $filters;
+        unset($before['start_date'], $before['as_of_date']);
+        $before['end_date'] = CarbonImmutable::parse($start)->subDay()->toDateString();
+
+        return $this->netAmount(collect($this->movements($before)));
+    }
+
+    private function netAmount(Collection $rows): float
+    {
+        return round((float) $rows->sum(fn (array $row): float => (float) $row['credit'] - (float) $row['debit']), 2);
+    }
+
+    /**
+     * Batas akhir eksklusif (hari setelah end_date). Kolom tanggal di SQLite tersimpan sebagai
+     * "Y-m-d 00:00:00", jadi "<= Y-m-d" akan membuang transaksi pada hari terakhir itu.
+     */
+    private function endBefore(array $filters): ?string
+    {
+        $end = $this->endDate($filters);
+
+        return $end ? CarbonImmutable::parse($end)->addDay()->toDateString() : null;
     }
 
     private function endDate(array $filters): ?string

@@ -30,9 +30,14 @@ class AccountsPayableController extends Controller
         return $this->successResponse($this->ledgerService->ledgerByVendor($vendorId, $request->query()), 'AP vendor ledger retrieved successfully');
     }
 
-    public function billLedger(int $billId): JsonResponse
+    public function billLedger(Request $request, int $billId): JsonResponse
     {
-        return $this->successResponse($this->ledgerService->ledgerByBill($billId), 'AP bill ledger retrieved successfully');
+        return $this->successResponse($this->ledgerService->ledgerByBill($billId, $request->only(['start_date', 'end_date'])), 'AP bill ledger retrieved successfully');
+    }
+
+    public function vendorBillHistory(Request $request, int $vendorId): JsonResponse
+    {
+        return $this->successResponse($this->ledgerService->billHistoryByVendor($vendorId, $request->only(['start_date', 'end_date'])), 'AP bill history retrieved successfully');
     }
 
     public function openBills(Request $request): JsonResponse
