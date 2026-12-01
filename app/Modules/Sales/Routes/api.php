@@ -18,6 +18,7 @@ Route::middleware(['auth:sanctum', 'company.access'])->prefix('sales')->group(fu
 
     Route::get('/ar/customer-summary', [AccountsReceivableController::class, 'customerSummary'])->middleware('permission:sales.ar.view');
     Route::get('/ar/customers/{customerId}/ledger', [AccountsReceivableController::class, 'customerLedger'])->middleware('permission:sales.ar.view');
+    Route::get('/ar/customers/{customerId}/invoice-history', [AccountsReceivableController::class, 'customerInvoiceHistory'])->middleware('permission:sales.ar.view');
     Route::get('/ar/invoices/{invoiceId}/ledger', [AccountsReceivableController::class, 'invoiceLedger'])->middleware('permission:sales.ar.view');
     Route::get('/ar/open-invoices', [AccountsReceivableController::class, 'openInvoices'])->middleware('permission:sales.ar.view');
     Route::get('/ar/aging', [AccountsReceivableController::class, 'aging'])->middleware('permission:sales.ar.view');
