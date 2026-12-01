@@ -29,8 +29,12 @@ class APSubsidiaryLedgerService
         $filters = ['bill_id' => $billId] + $filters;
         $opening = $this->openingBalance($filters);
 
+        $bill = VendorBill::query()->with('vendor')->find($billId);
+
         return [
             'bill_id' => $billId,
+            'bill_number' => $bill?->bill_number,
+            'vendor_name' => $bill?->vendor?->name,
             'opening_balance' => $opening,
             'movements' => $this->calculateRunningBalance($this->movements($filters), $opening),
         ];

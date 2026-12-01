@@ -29,8 +29,12 @@ class ARSubsidiaryLedgerService
         $filters = ['invoice_id' => $invoiceId] + $filters;
         $opening = $this->openingBalance($filters);
 
+        $invoice = SalesInvoice::query()->with('customer')->find($invoiceId);
+
         return [
             'invoice_id' => $invoiceId,
+            'invoice_number' => $invoice?->invoice_number,
+            'customer_name' => $invoice?->customer?->name,
             'opening_balance' => $opening,
             'movements' => $this->calculateRunningBalance($this->movements($filters), $opening),
         ];

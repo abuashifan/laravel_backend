@@ -189,6 +189,9 @@ class AccountsPayableLedgerTest extends PurchaseTestCase
         $billLedger = $this->getJson('/api/purchase/ap/bills/'.$billA['id'].'/ledger?start_date=2026-06-01', $ctx['headers'])
             ->assertOk()
             ->json('data');
+        // Nomor faktur ikut dikembalikan walau baris fakturnya di luar periode filter.
+        $this->assertSame($billA['bill_number'], $billLedger['bill_number']);
+        $this->assertNotEmpty($billLedger['vendor_name']);
         $this->assertSame(162.0, (float) $billLedger['opening_balance']);
         $this->assertCount(1, $billLedger['movements']);
         $this->assertSame(122.0, (float) $billLedger['movements'][0]['balance']);

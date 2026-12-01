@@ -171,6 +171,8 @@ class InvoiceBalanceMatrixTest extends TenantTestCase
         $invoiceLedger = $this->getJson('/api/sales/ar/invoices/'.$invoiceA->id.'/ledger?start_date=2026-06-01', $this->headers)
             ->assertOk()
             ->json('data');
+        $this->assertSame($invoiceA->invoice_number, $invoiceLedger['invoice_number']);
+        $this->assertNotEmpty($invoiceLedger['customer_name']);
         $this->assertSame(700.0, (float) $invoiceLedger['opening_balance']);
         $this->assertCount(1, $invoiceLedger['movements']);
         $this->assertSame(500.0, (float) $invoiceLedger['movements'][0]['balance']);
