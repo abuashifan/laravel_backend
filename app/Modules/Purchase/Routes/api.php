@@ -17,6 +17,7 @@ Route::middleware(['auth:sanctum', 'company.access'])->prefix('purchase')->group
 
     Route::get('/ap/vendor-summary', [AccountsPayableController::class, 'vendorSummary'])->middleware('permission:purchase.ap.view');
     Route::get('/ap/vendors/{vendorId}/ledger', [AccountsPayableController::class, 'vendorLedger'])->middleware('permission:purchase.ap.view');
+    Route::get('/ap/vendors/{vendorId}/bill-history', [AccountsPayableController::class, 'vendorBillHistory'])->middleware('permission:purchase.ap.view');
     Route::get('/ap/bills/{billId}/ledger', [AccountsPayableController::class, 'billLedger'])->middleware('permission:purchase.ap.view');
     Route::get('/ap/open-bills', [AccountsPayableController::class, 'openBills'])->middleware('permission:purchase.ap.view');
     Route::get('/ap/aging', [AccountsPayableController::class, 'aging'])->middleware('permission:purchase.ap.view');
