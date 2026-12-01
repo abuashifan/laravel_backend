@@ -102,6 +102,26 @@ class InvoiceBalanceMatrixTest extends TenantTestCase
         $this->assertSame('partially_paid', $invoice->status);
     }
 
+    public function test_invoice_ledger_lists_each_payment_and_deposit_allocation_with_its_own_number(): void
+    {
+        $invoice = $this->postInvoice(1000.0);
+        $this->allocateDeposit($invoice, 400.0);
+        $this->postReceipt($invoice, 250.0);
+
+        $movements = collect($this->getJson('/api/sales/ar/invoices/'.$invoice->id.'/ledger', $this->headers)
+            ->assertOk()
+            ->json('data.movements'));
+
+        $allocation = $movements->firstWhere('document_type', 'customer_deposit_allocation');
+        $this->assertNotNull($allocation);
+        // Riwayat per faktur memakai nomor uang muka, bukan nomor faktur, supaya terlihat dibayar dari mana.
+        $this->assertStringStartsWith('CD-', (string) $allocation['document_number']);
+        $this->assertStringContainsString((string) $allocation['document_number'], (string) $allocation['description']);
+        $this->assertSame(400.0, (float) $allocation['credit']);
+        $this->assertNotNull($movements->firstWhere('document_type', 'sales_receipt'));
+        $this->assertSame(350.0, (float) $movements->last()['balance']);
+    }
+
     // -----------------------------------------------------------------------
     // Scenario 5 — Partial return: returned_amount naik, balance berkurang
     // -----------------------------------------------------------------------

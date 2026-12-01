@@ -250,7 +250,7 @@ class ARSubsidiaryLedgerService
     private function depositAllocationMovements(array $filters): array
     {
         return CustomerDepositAllocation::query()
-            ->with('salesInvoice.customer', 'salesInvoice.arAccount')
+            ->with('salesInvoice.customer', 'salesInvoice.arAccount', 'customerDeposit')
             ->where('status', 'posted')
             ->whereNull('voided_at')
             ->whereHas('salesInvoice', fn ($query) => $query->whereNotIn('status', ['void'])->whereNotNull('posted_at'))
@@ -268,8 +268,9 @@ class ARSubsidiaryLedgerService
                     $invoice?->customer?->name,
                     'customer_deposit_allocation',
                     $allocation->id,
-                    $invoice?->invoice_number,
-                    'Customer deposit allocation '.$invoice?->invoice_number,
+                    // Nomor uang muka, supaya riwayat per faktur menunjukkan faktur dibayar dari uang muka mana.
+                    $allocation->customerDeposit?->deposit_number ?? $invoice?->invoice_number,
+                    'Customer deposit '.($allocation->customerDeposit?->deposit_number ?? '').' applied to '.$invoice?->invoice_number,
                     0.0,
                     (float) $allocation->allocated_amount,
                     'customer_deposit_allocation',
