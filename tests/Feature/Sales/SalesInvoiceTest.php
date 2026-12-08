@@ -138,6 +138,47 @@ class SalesInvoiceTest extends SalesTestCase
             ->assertJsonPath('data.lines.0.unit_price', 125);
     }
 
+    public function test_invoice_from_delivery_order_without_pricing_source_stays_draft_and_price_can_be_filled(): void
+    {
+        $ctx = $this->setUpTenant();
+        $this->seedMappings();
+        CompanyAccountingSetting::query()->where('company_id', $ctx['company']->id)->update([
+            'transaction_workflow_mode' => 'simple_auto_post',
+            'auto_post_transactions' => true,
+            'approval_enabled' => false,
+        ]);
+        $delivery = $this->postJson('/api/sales/delivery-orders', [
+            'customer_id' => $this->createCustomer(),
+            'delivery_date' => '2026-05-20',
+            'lines' => [['description' => 'Goods', 'quantity' => 3]],
+        ], $ctx['headers'])->assertStatus(201)->json('data');
+        // Mode sederhana langsung memposting pengiriman saat dibuat.
+        $this->assertSame('delivered', $delivery['status']);
+
+        $invoice = $this->postJson('/api/sales/invoices/from-delivery-order/'.$delivery['id'], [], $ctx['headers'])
+            ->assertStatus(201)
+            ->assertJsonPath('data.status', 'draft')
+            ->assertJsonPath('data.delivery_order_id', $delivery['id'])
+            ->assertJsonPath('data.lines.0.quantity', 3)
+            ->assertJsonPath('data.lines.0.unit_price', 0)
+            ->json('data');
+
+        $this->patchJson('/api/sales/invoices/'.$invoice['id'], [
+            'customer_id' => $invoice['customer_id'],
+            'invoice_date' => $invoice['invoice_date'],
+            'lines' => [[
+                'id' => $invoice['lines'][0]['id'],
+                'description' => 'Goods',
+                'quantity' => 3,
+                'unit_price' => 50,
+                'delivery_order_line_id' => $delivery['lines'][0]['id'],
+                'source_line_type' => 'delivery_order_line',
+                'source_line_id' => $delivery['lines'][0]['id'],
+            ]],
+        ], $ctx['headers'])->assertStatus(200);
+        $this->patchJson('/api/sales/invoices/'.$invoice['id'].'/post', [], $ctx['headers'])->assertStatus(200);
+    }
+
     public function test_create_invoice_from_proforma(): void
     {
         $ctx = $this->setUpTenant();
