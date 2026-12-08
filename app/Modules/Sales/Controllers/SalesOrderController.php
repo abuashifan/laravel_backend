@@ -11,6 +11,7 @@ use App\Modules\Sales\Requests\UpdateSalesOrderRequest;
 use App\Modules\Sales\Services\SalesOrderService;
 use App\Shared\Api\ApiResponse;
 use App\Shared\Api\ResolvesAdjacentRecords;
+use App\Shared\TransactionLifecycle\DeleteTransactionRequest;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -74,5 +75,12 @@ class SalesOrderController extends Controller
     public function close(int $id): JsonResponse
     {
         return $this->successResponse($this->service->close(SalesOrder::query()->findOrFail($id)), 'Sales order closed successfully');
+    }
+
+    public function destroy(DeleteTransactionRequest $request, int $id): JsonResponse
+    {
+        $this->service->delete(SalesOrder::query()->findOrFail($id), $request->validated('reason'));
+
+        return $this->successResponse(null, 'Sales order deleted successfully');
     }
 }

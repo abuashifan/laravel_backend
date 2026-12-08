@@ -12,6 +12,7 @@ use App\Modules\Sales\Requests\UpdateProformaInvoiceRequest;
 use App\Modules\Sales\Services\ProformaInvoiceService;
 use App\Shared\Api\ApiResponse;
 use App\Shared\Api\ResolvesAdjacentRecords;
+use App\Shared\TransactionLifecycle\DeleteTransactionRequest;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -78,5 +79,12 @@ class ProformaInvoiceController extends Controller
     public function cancel(SalesActionRequest $request, int $id): JsonResponse
     {
         return $this->successResponse($this->service->cancel(ProformaInvoice::query()->findOrFail($id), $request->validated('reason')), 'Proforma invoice cancelled successfully');
+    }
+
+    public function destroy(DeleteTransactionRequest $request, int $id): JsonResponse
+    {
+        $this->service->delete(ProformaInvoice::query()->findOrFail($id), $request->validated('reason'));
+
+        return $this->successResponse(null, 'Proforma invoice deleted successfully');
     }
 }

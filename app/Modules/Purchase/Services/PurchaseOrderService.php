@@ -13,6 +13,10 @@ use App\Shared\DocumentNumbering\DocumentNumberService;
 use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
+use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
+use App\Shared\TransactionLifecycle\TransactionDependents;
+use App\Shared\TransactionLifecycle\TransactionModule;
+use App\Shared\TransactionLifecycle\TransactionPolicyService;
 use App\Shared\Validation\BusinessReferenceValidator;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Collection;
@@ -21,6 +25,7 @@ use Illuminate\Support\Facades\DB;
 class PurchaseOrderService
 {
     use AppliesListQuery;
+    use ChangesTransactionDocuments;
     use HandlesPurchaseDocuments;
 
     protected array $listSearchable = ['order_number', 'vendor_quote_number'];
@@ -271,5 +276,48 @@ class PurchaseOrderService
         $this->auditPurchase($this->auditLogService, 'purchase_order.'.$status, $order, 'order_number');
 
         return $order;
+    }
+
+    /** Status yang tetap boleh dihapus di mode lock; mode open mengizinkan status lain selama tidak ada dokumen turunan. */
+    private const DELETABLE_IN_LOCK = ['draft', 'approved', 'cancelled'];
+
+    /**
+     * Hapus permanen. Dokumen ini belum punya efek pembukuan, jadi tidak ada yang dibatalkan;
+     * yang menghalangi hanyalah dokumen turunan yang masih berlaku.
+     */
+    public function delete(PurchaseOrder $document, ?string $reason = null): void
+    {
+        $this->changePolicy()->assertDocumentChange(
+            TransactionPolicyService::CHANGE_DELETE,
+            TransactionModule::PURCHASE,
+            (string) $document->status,
+            $this->dependents($document),
+            null,
+            self::DELETABLE_IN_LOCK,
+        );
+
+        $reason = trim((string) $reason);
+
+        DB::connection('tenant')->transaction(function () use ($document, $reason): void {
+            $this->auditPurchase($this->auditLogService, 'purchase_order.deleted', $document, 'order_number', ['reason' => $reason, 'permanent' => true]);
+            $document->lines()->delete();
+            $document->delete();
+        });
+    }
+
+    /**
+     * Dokumen turunan yang masih berlaku.
+     *
+     * @return list<string>
+     */
+    public function dependents(PurchaseOrder $document): array
+    {
+        $deps = app(TransactionDependents::class);
+
+        return array_merge(
+            $deps->linked('penerimaan barang', 'goods_receipts', 'receipt_number', ['purchase_order_id' => $document->id]),
+            $deps->linked('faktur pembelian', 'vendor_bills', 'bill_number', ['purchase_order_id' => $document->id]),
+            $deps->linked('uang muka pemasok', 'vendor_deposits', 'deposit_number', ['purchase_order_id' => $document->id]),
+        );
     }
 }

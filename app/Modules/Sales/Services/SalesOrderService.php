@@ -14,6 +14,10 @@ use App\Shared\DocumentNumbering\DocumentNumberService;
 use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
+use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
+use App\Shared\TransactionLifecycle\TransactionDependents;
+use App\Shared\TransactionLifecycle\TransactionModule;
+use App\Shared\TransactionLifecycle\TransactionPolicyService;
 use App\Shared\Validation\BusinessReferenceValidator;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Collection;
@@ -22,6 +26,7 @@ use Illuminate\Support\Facades\DB;
 class SalesOrderService
 {
     use AppliesListQuery;
+    use ChangesTransactionDocuments;
     use HandlesSalesDocuments;
 
     protected array $listSearchable = ['order_number', 'customer_po_number'];
@@ -208,7 +213,7 @@ class SalesOrderService
             $order->save();
         }
 
-return $order->refresh();
+        return $order->refresh();
     }
 
     private function transition(SalesOrder $order, string $status, string $userField, string $dateField, array $from): SalesOrder
@@ -222,5 +227,49 @@ return $order->refresh();
         $order->save();
 
         return $order->refresh()->load('lines', 'customer', 'deposits', 'paymentTerm');
+    }
+
+    /** Status yang tetap boleh dihapus di mode lock; mode open mengizinkan status lain selama tidak ada dokumen turunan. */
+    private const DELETABLE_IN_LOCK = ['draft', 'approved', 'cancelled'];
+
+    /**
+     * Hapus permanen. Dokumen ini belum punya efek pembukuan, jadi tidak ada yang dibatalkan;
+     * yang menghalangi hanyalah dokumen turunan yang masih berlaku.
+     */
+    public function delete(SalesOrder $document, ?string $reason = null): void
+    {
+        $this->changePolicy()->assertDocumentChange(
+            TransactionPolicyService::CHANGE_DELETE,
+            TransactionModule::SALES,
+            (string) $document->status,
+            $this->dependents($document),
+            null,
+            self::DELETABLE_IN_LOCK,
+        );
+
+        $reason = trim((string) $reason);
+
+        DB::connection('tenant')->transaction(function () use ($document, $reason): void {
+            $this->auditSales($this->auditLogService, 'sales_order.deleted', 'sales', $document, 'order_number', ['reason' => $reason, 'permanent' => true]);
+            $document->lines()->delete();
+            $document->delete();
+        });
+    }
+
+    /**
+     * Dokumen turunan yang masih berlaku.
+     *
+     * @return list<string>
+     */
+    public function dependents(SalesOrder $document): array
+    {
+        $deps = app(TransactionDependents::class);
+
+        return array_merge(
+            $deps->linked('pengiriman barang', 'delivery_orders', 'delivery_number', ['sales_order_id' => $document->id]),
+            $deps->linked('faktur penjualan', 'sales_invoices', 'invoice_number', ['sales_order_id' => $document->id]),
+            $deps->linked('faktur sementara', 'proforma_invoices', 'proforma_number', ['sales_order_id' => $document->id]),
+            $deps->linked('uang muka pelanggan', 'customer_deposits', 'deposit_number', ['sales_order_id' => $document->id]),
+        );
     }
 }

@@ -12,6 +12,10 @@ use App\Shared\DocumentNumbering\DocumentNumberService;
 use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
+use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
+use App\Shared\TransactionLifecycle\TransactionDependents;
+use App\Shared\TransactionLifecycle\TransactionModule;
+use App\Shared\TransactionLifecycle\TransactionPolicyService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
@@ -19,6 +23,7 @@ use Illuminate\Support\Facades\DB;
 class ProformaInvoiceService
 {
     use AppliesListQuery;
+    use ChangesTransactionDocuments;
     use HandlesSalesDocuments;
 
     protected array $listSearchable = ['proforma_number'];
@@ -80,7 +85,7 @@ class ProformaInvoiceService
             throw ApiException::make('PROFORMA_NOT_EDITABLE', 'Proforma status is not editable.', 422);
         }
 
-return DB::connection('tenant')->transaction(function () use ($proforma, $data) {
+        return DB::connection('tenant')->transaction(function () use ($proforma, $data) {
             $lines = $this->normalizeLines((array) ($data['lines'] ?? $proforma->lines()->get()->toArray()));
             $totals = $this->calculationService->calculateDocument($lines, array_merge($proforma->toArray(), $data));
             $headerTotals = $totals;
@@ -148,5 +153,46 @@ return DB::connection('tenant')->transaction(function () use ($proforma, $data) 
         if (in_array($status, ['cancelled', 'rejected', 'converted', 'void', 'closed'], true)) {
             throw ApiException::make('SOURCE_NOT_CONVERTIBLE', ucfirst($source).' is not available for conversion.', 422);
         }
+    }
+
+    /** Status yang tetap boleh dihapus di mode lock; mode open mengizinkan status lain selama tidak ada dokumen turunan. */
+    private const DELETABLE_IN_LOCK = ['draft', 'issued', 'accepted', 'cancelled'];
+
+    /**
+     * Hapus permanen. Dokumen ini belum punya efek pembukuan, jadi tidak ada yang dibatalkan;
+     * yang menghalangi hanyalah dokumen turunan yang masih berlaku.
+     */
+    public function delete(ProformaInvoice $document, ?string $reason = null): void
+    {
+        $this->changePolicy()->assertDocumentChange(
+            TransactionPolicyService::CHANGE_DELETE,
+            TransactionModule::SALES,
+            (string) $document->status,
+            $this->dependents($document),
+            null,
+            self::DELETABLE_IN_LOCK,
+        );
+
+        $reason = trim((string) $reason);
+
+        DB::connection('tenant')->transaction(function () use ($document, $reason): void {
+            $this->auditSales($this->auditLogService, 'proforma_invoice.deleted', 'sales', $document, 'proforma_number', ['reason' => $reason, 'permanent' => true]);
+            $document->lines()->delete();
+            $document->delete();
+        });
+    }
+
+    /**
+     * Dokumen turunan yang masih berlaku.
+     *
+     * @return list<string>
+     */
+    public function dependents(ProformaInvoice $document): array
+    {
+        $deps = app(TransactionDependents::class);
+
+        return array_merge(
+            $deps->linked('faktur penjualan', 'sales_invoices', 'invoice_number', ['proforma_invoice_id' => $document->id]),
+        );
     }
 }

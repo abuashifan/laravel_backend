@@ -10,6 +10,10 @@ use App\Shared\DocumentNumbering\DocumentNumberService;
 use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
+use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
+use App\Shared\TransactionLifecycle\TransactionDependents;
+use App\Shared\TransactionLifecycle\TransactionModule;
+use App\Shared\TransactionLifecycle\TransactionPolicyService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
@@ -17,6 +21,7 @@ use Illuminate\Support\Facades\DB;
 class PurchaseRequestService
 {
     use AppliesListQuery;
+    use ChangesTransactionDocuments;
     use HandlesPurchaseDocuments;
 
     /** Tidak ada relasi vendor -- purchase_requests memang belum punya vendor_id. */
@@ -186,5 +191,46 @@ class PurchaseRequestService
             fn (float $carry, array $line): float => $carry + (float) ($line['estimated_line_total'] ?? 0),
             0.0
         ), 2, PHP_ROUND_HALF_UP);
+    }
+
+    /** Status yang tetap boleh dihapus di mode lock; mode open mengizinkan status lain selama tidak ada dokumen turunan. */
+    private const DELETABLE_IN_LOCK = ['draft', 'submitted', 'approved', 'rejected', 'cancelled'];
+
+    /**
+     * Hapus permanen. Dokumen ini belum punya efek pembukuan, jadi tidak ada yang dibatalkan;
+     * yang menghalangi hanyalah dokumen turunan yang masih berlaku.
+     */
+    public function delete(PurchaseRequest $document, ?string $reason = null): void
+    {
+        $this->changePolicy()->assertDocumentChange(
+            TransactionPolicyService::CHANGE_DELETE,
+            TransactionModule::PURCHASE,
+            (string) $document->status,
+            $this->dependents($document),
+            null,
+            self::DELETABLE_IN_LOCK,
+        );
+
+        $reason = trim((string) $reason);
+
+        DB::connection('tenant')->transaction(function () use ($document, $reason): void {
+            $this->auditPurchase($this->auditLogService, 'purchase_request.deleted', $document, 'request_number', ['reason' => $reason, 'permanent' => true]);
+            $document->lines()->delete();
+            $document->delete();
+        });
+    }
+
+    /**
+     * Dokumen turunan yang masih berlaku.
+     *
+     * @return list<string>
+     */
+    public function dependents(PurchaseRequest $document): array
+    {
+        $deps = app(TransactionDependents::class);
+
+        return array_merge(
+            $deps->linked('pesanan pembelian', 'purchase_orders', 'order_number', ['purchase_request_id' => $document->id]),
+        );
     }
 }
