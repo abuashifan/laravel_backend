@@ -326,6 +326,11 @@ class SalesInvoiceService
         }
         $deliveryOrder->loadMissing('lines');
         $lines = $this->deliveryOrderInvoiceLines($deliveryOrder, (array) ($overrides['lines'] ?? []));
+        // Ada baris tanpa sumber harga: faktur tetap draft (tidak auto-post) supaya harganya bisa diisi dulu.
+        $invoicedLineIds = array_column($lines, 'delivery_order_line_id');
+        $hasUnpricedLine = $deliveryOrder->lines
+            ->filter(fn (DeliveryOrderLine $line): bool => in_array($line->id, $invoicedLineIds, true))
+            ->contains(fn (DeliveryOrderLine $line): bool => $this->deliveryLinePricingSource($line) === [null, null]);
 
         return $this->create(array_merge([
             'invoice_date' => now()->toDateString(),
@@ -338,7 +343,7 @@ class SalesInvoiceService
             'source_number' => $deliveryOrder->delivery_number,
             'source_revision' => $deliveryOrder->revision_no,
             'lines' => $lines,
-        ], $overrides, ['lines' => $lines]));
+        ], $overrides, ['lines' => $lines]), ['suppress_auto_post' => $hasUnpricedLine]);
     }
 
     public function createFromProforma(ProformaInvoice $proforma, array $overrides = []): SalesInvoice
@@ -925,13 +930,9 @@ class SalesInvoiceService
             if ($quantity <= 0 || $quantity > $remaining) {
                 throw ApiException::make('INVOICE_QUANTITY_EXCEEDS_REMAINING', 'Invoice quantity exceeds remaining delivered quantity.', 422);
             }
-            $orderLine = $line->sales_order_line_id ? SalesOrderLine::query()->find($line->sales_order_line_id) : null;
-            $proformaLine = ! $orderLine && $line->source_line_type === 'proforma_invoice_line' && $line->source_line_id
-                ? ProformaInvoiceLine::query()->find($line->source_line_id)
-                : null;
-            if (! $orderLine && ! $proformaLine) {
-                throw ApiException::make('DELIVERY_ORDER_PRICING_SOURCE_MISSING', 'Unable to resolve delivery line price from its sales order source.', 422);
-            }
+            // Pengiriman tanpa Pesanan/Faktur Sementara tidak punya harga: barisnya tetap
+            // ditagih dengan harga 0 dan fakturnya tinggal diisi harganya (lihat createFromDeliveryOrder).
+            [$orderLine, $proformaLine] = $this->deliveryLinePricingSource($line);
 
             return [
                 'sales_order_line_id' => $line->sales_order_line_id,
@@ -960,6 +961,21 @@ class SalesInvoiceService
         }
 
         return $lines;
+    }
+
+    /**
+     * Sumber harga baris pengiriman: baris Pesanan Penjualan, atau baris Faktur Sementara.
+     *
+     * @return array{0: SalesOrderLine|null, 1: ProformaInvoiceLine|null}
+     */
+    private function deliveryLinePricingSource(DeliveryOrderLine $line): array
+    {
+        $orderLine = $line->sales_order_line_id ? SalesOrderLine::query()->find($line->sales_order_line_id) : null;
+        $proformaLine = ! $orderLine && $line->source_line_type === 'proforma_invoice_line' && $line->source_line_id
+            ? ProformaInvoiceLine::query()->find($line->source_line_id)
+            : null;
+
+        return [$orderLine, $proformaLine];
     }
 
     private function validateSourceRemainingQuantities(SalesInvoice $invoice): void
