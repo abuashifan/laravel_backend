@@ -69,4 +69,21 @@ class TransactionDependents
 
         return $numbers === [] ? [] : [$label.' '.implode(', ', $numbers)];
     }
+
+    /**
+     * Dokumen turunan yang masih berlaku (belum void/batal) dan menunjuk dokumen asal lewat kolom tertentu.
+     *
+     * @param  array<string, mixed>  $where  Kolom => nilai pada tabel turunan.
+     * @return list<string>
+     */
+    public function linked(string $label, string $table, string $numberColumn, array $where): array
+    {
+        $numbers = DB::connection('tenant')->table($table)
+            ->where($where)
+            ->whereNotIn('status', ['void', 'cancelled'])
+            ->pluck($numberColumn)
+            ->all();
+
+        return $this->documents($label, $numbers);
+    }
 }

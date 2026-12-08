@@ -35,6 +35,7 @@ Route::middleware(['auth:sanctum', 'company.access'])->prefix('sales')->group(fu
     Route::patch('/quotations/{id}/accept', [SalesQuotationController::class, 'accept'])->middleware('permission:sales.quotations.approve');
     Route::patch('/quotations/{id}/reject', [SalesQuotationController::class, 'reject'])->middleware('permission:sales.quotations.delete');
     Route::patch('/quotations/{id}/cancel', [SalesQuotationController::class, 'cancel'])->middleware('permission:sales.quotations.delete');
+    Route::delete('/quotations/{id}', [SalesQuotationController::class, 'destroy'])->middleware('permission:sales.quotations.delete');
 
     Route::get('/orders', [SalesOrderController::class, 'index'])->middleware('permission:sales.orders.view');
     Route::get('/orders/adjacent', [SalesOrderController::class, 'adjacent'])->middleware('permission:sales.orders.view');
@@ -45,6 +46,7 @@ Route::middleware(['auth:sanctum', 'company.access'])->prefix('sales')->group(fu
     Route::patch('/orders/{id}/approve', [SalesOrderController::class, 'approve'])->middleware('permission:sales.orders.approve');
     Route::patch('/orders/{id}/confirm', [SalesOrderController::class, 'confirm'])->middleware('permission:sales.orders.approve');
     Route::patch('/orders/{id}/cancel', [SalesOrderController::class, 'cancel'])->middleware('permission:sales.orders.delete');
+    Route::delete('/orders/{id}', [SalesOrderController::class, 'destroy'])->middleware('permission:sales.orders.delete');
     Route::patch('/orders/{id}/close', [SalesOrderController::class, 'close'])->middleware('permission:sales.orders.approve');
 
     Route::get('/delivery-orders', [DeliveryOrderController::class, 'index'])->middleware('permission:sales.delivery_orders.view');
@@ -69,6 +71,7 @@ Route::middleware(['auth:sanctum', 'company.access'])->prefix('sales')->group(fu
     Route::patch('/proformas/{id}/issue', [ProformaInvoiceController::class, 'issue'])->middleware('permission:sales.proformas.approve');
     Route::patch('/proformas/{id}/accept', [ProformaInvoiceController::class, 'accept'])->middleware('permission:sales.proformas.approve');
     Route::patch('/proformas/{id}/cancel', [ProformaInvoiceController::class, 'cancel'])->middleware('permission:sales.proformas.delete');
+    Route::delete('/proformas/{id}', [ProformaInvoiceController::class, 'destroy'])->middleware('permission:sales.proformas.delete');
 
     Route::get('/invoices', [SalesInvoiceController::class, 'index'])->middleware('permission:sales.invoices.view');
     Route::get('/invoices/export', [SalesInvoiceController::class, 'exportExcel'])->middleware('permission:sales.invoices.view');

@@ -10,6 +10,7 @@ use App\Modules\Sales\Requests\UpdateSalesQuotationRequest;
 use App\Modules\Sales\Services\SalesQuotationService;
 use App\Shared\Api\ApiResponse;
 use App\Shared\Api\ResolvesAdjacentRecords;
+use App\Shared\TransactionLifecycle\DeleteTransactionRequest;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -70,5 +71,12 @@ class SalesQuotationController extends Controller
     public function cancel(SalesActionRequest $request, int $id): JsonResponse
     {
         return $this->successResponse($this->service->cancel(SalesQuotation::query()->findOrFail($id), $request->validated('reason')), 'Sales quotation cancelled successfully');
+    }
+
+    public function destroy(DeleteTransactionRequest $request, int $id): JsonResponse
+    {
+        $this->service->delete(SalesQuotation::query()->findOrFail($id), $request->validated('reason'));
+
+        return $this->successResponse(null, 'Sales quotation deleted successfully');
     }
 }

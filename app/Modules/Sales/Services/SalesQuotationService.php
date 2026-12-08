@@ -10,6 +10,10 @@ use App\Shared\DocumentNumbering\DocumentNumberService;
 use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
+use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
+use App\Shared\TransactionLifecycle\TransactionDependents;
+use App\Shared\TransactionLifecycle\TransactionModule;
+use App\Shared\TransactionLifecycle\TransactionPolicyService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
@@ -17,6 +21,7 @@ use Illuminate\Support\Facades\DB;
 class SalesQuotationService
 {
     use AppliesListQuery;
+    use ChangesTransactionDocuments;
     use HandlesSalesDocuments;
 
     protected array $listSearchable = ['quotation_number'];
@@ -178,5 +183,47 @@ class SalesQuotationService
         $this->auditSales($this->auditLogService, 'sales_quotation.'.$status, 'sales', $quotation, 'quotation_number');
 
         return $quotation;
+    }
+
+    /** Status yang tetap boleh dihapus di mode lock; mode open mengizinkan status lain selama tidak ada dokumen turunan. */
+    private const DELETABLE_IN_LOCK = ['draft', 'sent', 'approved', 'accepted', 'rejected', 'cancelled'];
+
+    /**
+     * Hapus permanen. Dokumen ini belum punya efek pembukuan, jadi tidak ada yang dibatalkan;
+     * yang menghalangi hanyalah dokumen turunan yang masih berlaku.
+     */
+    public function delete(SalesQuotation $document, ?string $reason = null): void
+    {
+        $this->changePolicy()->assertDocumentChange(
+            TransactionPolicyService::CHANGE_DELETE,
+            TransactionModule::SALES,
+            (string) $document->status,
+            $this->dependents($document),
+            null,
+            self::DELETABLE_IN_LOCK,
+        );
+
+        $reason = trim((string) $reason);
+
+        DB::connection('tenant')->transaction(function () use ($document, $reason): void {
+            $this->auditSales($this->auditLogService, 'sales_quotation.deleted', 'sales', $document, 'quotation_number', ['reason' => $reason, 'permanent' => true]);
+            $document->lines()->delete();
+            $document->delete();
+        });
+    }
+
+    /**
+     * Dokumen turunan yang masih berlaku.
+     *
+     * @return list<string>
+     */
+    public function dependents(SalesQuotation $document): array
+    {
+        $deps = app(TransactionDependents::class);
+
+        return array_merge(
+            $deps->linked('pesanan penjualan', 'sales_orders', 'order_number', ['source_type' => 'sales_quotation', 'source_id' => $document->id]),
+            $deps->linked('faktur sementara', 'proforma_invoices', 'proforma_number', ['sales_quotation_id' => $document->id]),
+        );
     }
 }

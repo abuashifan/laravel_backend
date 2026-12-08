@@ -10,6 +10,7 @@ use App\Modules\Purchase\Requests\UpdatePurchaseRequestRequest;
 use App\Modules\Purchase\Services\PurchaseRequestService;
 use App\Shared\Api\ApiResponse;
 use App\Shared\Api\ResolvesAdjacentRecords;
+use App\Shared\TransactionLifecycle\DeleteTransactionRequest;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -65,5 +66,12 @@ class PurchaseRequestController extends Controller
     public function cancel(PurchaseRequestActionRequest $request, int $id): JsonResponse
     {
         return $this->successResponse($this->service->cancel(PurchaseRequest::query()->findOrFail($id), $request->validated('reason')), 'Purchase request cancelled successfully');
+    }
+
+    public function destroy(DeleteTransactionRequest $request, int $id): JsonResponse
+    {
+        $this->service->delete(PurchaseRequest::query()->findOrFail($id), $request->validated('reason'));
+
+        return $this->successResponse(null, 'Purchase request deleted successfully');
     }
 }

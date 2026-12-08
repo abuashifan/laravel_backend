@@ -14,6 +14,7 @@ use App\Modules\Purchase\Services\PurchaseOrderService;
 use App\Shared\Api\ApiResponse;
 use App\Shared\Api\ResolvesAdjacentRecords;
 use App\Shared\Tenant\TenantContext;
+use App\Shared\TransactionLifecycle\DeleteTransactionRequest;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -130,5 +131,12 @@ class PurchaseOrderController extends Controller
     public function close(int $id): JsonResponse
     {
         return $this->successResponse($this->service->close(PurchaseOrder::query()->findOrFail($id)), 'Purchase order closed successfully');
+    }
+
+    public function destroy(DeleteTransactionRequest $request, int $id): JsonResponse
+    {
+        $this->service->delete(PurchaseOrder::query()->findOrFail($id), $request->validated('reason'));
+
+        return $this->successResponse(null, 'Purchase order deleted successfully');
     }
 }
