@@ -302,7 +302,27 @@ class PurchaseOrderService
             $this->auditPurchase($this->auditLogService, 'purchase_order.deleted', $document, 'order_number', ['reason' => $reason, 'permanent' => true]);
             $document->lines()->delete();
             $document->delete();
+            $this->reopenSourceRequest($document);
         });
+    }
+
+    /**
+     * Permintaan yang sudah diubah jadi pesanan kembali "approved" saat pesanannya dihapus
+     * (selama tidak ada pesanan lain dari permintaan yang sama), supaya bisa dipakai lagi.
+     */
+    private function reopenSourceRequest(PurchaseOrder $deleted): void
+    {
+        if (! $deleted->purchase_request_id
+            || PurchaseOrder::query()->where('purchase_request_id', $deleted->purchase_request_id)->exists()) {
+            return;
+        }
+        $request = PurchaseRequest::query()->find($deleted->purchase_request_id);
+        if ($request && $request->status === 'converted') {
+            $request->status = 'approved';
+            $request->converted_by = null;
+            $request->converted_at = null;
+            $request->save();
+        }
     }
 
     /**

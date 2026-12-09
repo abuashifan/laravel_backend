@@ -38,6 +38,22 @@ class DeleteUnusedPurchaseDocumentsTest extends PurchaseTestCase
         $this->assertSame(0, PurchaseOrder::query()->count());
     }
 
+    public function test_deleting_the_order_makes_the_request_convertible_again(): void
+    {
+        $ctx = $this->setUpTenant();
+        $request = $this->postJson('/api/purchase/requests', $this->purchaseRequestPayload(), $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/purchase/requests/'.$request['id'].'/submit', [], $ctx['headers'])->assertOk();
+        $this->patchJson('/api/purchase/requests/'.$request['id'].'/approve', [], $ctx['headers'])->assertOk();
+        $vendor = $this->createVendor();
+        $order = $this->postJson('/api/purchase/orders/from-request/'.$request['id'], ['vendor_id' => $vendor], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->assertSame('converted', PurchaseRequest::query()->find($request['id'])->status);
+
+        $this->deleteJson('/api/purchase/orders/'.$order['id'], [], $ctx['headers'])->assertOk();
+
+        $this->assertSame('approved', PurchaseRequest::query()->find($request['id'])->status);
+        $this->postJson('/api/purchase/orders/from-request/'.$request['id'], ['vendor_id' => $vendor], $ctx['headers'])->assertStatus(201);
+    }
+
     public function test_confirmed_order_is_locked_in_lock_mode(): void
     {
         $ctx = $this->setUpTenant();

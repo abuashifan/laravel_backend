@@ -487,6 +487,11 @@ class SalesInvoiceService
      */
     private function reversePostingEffects(SalesInvoice $invoice, string $reason): array
     {
+        // Draft/approved belum pernah diposting: tidak ada jurnal, stok, atau progres sumber yang perlu dibalik.
+        // Tanpa penjaga ini, void faktur draft ikut mengurangi progres faktur lain dari pesanan yang sama.
+        if (in_array($invoice->status, ['draft', 'approved'], true)) {
+            return [[], []];
+        }
         $invoice->load('lines', 'proformaInvoice');
         $journalIds = $this->voidEffectService->voidJournalsForSource('sales_invoice', (int) $invoice->id, $reason);
         $movementIds = $this->voidEffectService->voidStockMovementsForSource('sales_invoice', (int) $invoice->id, $reason);
@@ -1009,9 +1014,8 @@ class SalesInvoiceService
                 $order->invoiced_amount = $order->lines->sum(fn ($line) => min((float) $line->invoiced_quantity, (float) $line->quantity) * (float) $line->unit_price);
                 $order->save();
             } elseif (in_array($order->status, ['invoiced', 'partially_invoiced'], true)) {
-                $order->status = 'confirmed';
-                $order->invoiced_amount = 0;
-                $order->save();
+                // Faktur terakhir hilang: kembali ke "terkirim" bila pengiriman masih ada, bukan langsung "confirmed".
+                app(SalesOrderService::class)->settleProgressStatus($order);
             }
         }
         if ($invoice->delivery_order_id && ($delivery = DeliveryOrder::query()->with('lines')->find($invoice->delivery_order_id))) {

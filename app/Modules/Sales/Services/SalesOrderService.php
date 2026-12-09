@@ -211,7 +211,39 @@ class SalesOrderService
         if ($delivered > 0) {
             $order->status = $delivered >= $total ? 'delivered' : 'partially_delivered';
             $order->save();
+
+            return $order->refresh();
         }
+
+        return $this->settleProgressStatus($order);
+    }
+
+    /**
+     * Kembalikan status pesanan sesuai progres yang masih ada setelah pengiriman atau faktur
+     * dihapus/di-void: masih ada faktur -> faktur, masih ada pengiriman -> pengiriman, tidak ada
+     * keduanya -> kembali "confirmed". Status lain (draft, closed, cancelled, dst.) tidak disentuh.
+     */
+    public function settleProgressStatus(SalesOrder $order): SalesOrder
+    {
+        if (! in_array($order->status, ['delivered', 'partially_delivered', 'invoiced', 'partially_invoiced'], true)) {
+            return $order;
+        }
+        $order->load('lines');
+        $total = (float) $order->lines->sum('quantity');
+        $delivered = (float) $order->lines->sum('delivered_quantity');
+        $invoiced = (float) $order->lines->sum('invoiced_quantity');
+
+        if ($invoiced > 0) {
+            $order->status = $invoiced >= $total ? 'invoiced' : 'partially_invoiced';
+        } elseif ($delivered > 0) {
+            $order->status = $delivered >= $total ? 'delivered' : 'partially_delivered';
+        } else {
+            $order->status = 'confirmed';
+        }
+        $order->invoiced_amount = $invoiced > 0
+            ? $order->lines->sum(fn ($line) => min((float) $line->invoiced_quantity, (float) $line->quantity) * (float) $line->unit_price)
+            : 0;
+        $order->save();
 
         return $order->refresh();
     }
@@ -253,7 +285,27 @@ class SalesOrderService
             $this->auditSales($this->auditLogService, 'sales_order.deleted', 'sales', $document, 'order_number', ['reason' => $reason, 'permanent' => true]);
             $document->lines()->delete();
             $document->delete();
+            $this->reopenSourceQuotation($document);
         });
+    }
+
+    /**
+     * Penawaran yang sudah diubah jadi pesanan kembali "approved" saat pesanannya dihapus
+     * (selama tidak ada pesanan lain dari penawaran yang sama), supaya bisa dipakai lagi.
+     */
+    private function reopenSourceQuotation(SalesOrder $deleted): void
+    {
+        if (! $deleted->quotation_id
+            || SalesOrder::query()->where('quotation_id', $deleted->quotation_id)->exists()) {
+            return;
+        }
+        $quotation = SalesQuotation::query()->find($deleted->quotation_id);
+        if ($quotation && $quotation->status === 'converted') {
+            $quotation->status = 'approved';
+            $quotation->converted_by = null;
+            $quotation->converted_at = null;
+            $quotation->save();
+        }
     }
 
     /**
