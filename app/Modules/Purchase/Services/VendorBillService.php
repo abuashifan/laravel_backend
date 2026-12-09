@@ -340,6 +340,9 @@ class VendorBillService
         }
         $goodsReceipt->loadMissing('lines');
         $lines = $this->goodsReceiptBillLines($goodsReceipt, (array) ($overrides['lines'] ?? []));
+        // Penerimaan tanpa Pesanan Pembelian tidak punya harga: baris ditagih dengan harga 0 dan
+        // tagihan tetap draft (tidak auto-post) supaya harganya bisa diisi dulu.
+        $hasUnpricedLine = collect($lines)->contains(fn (array $line): bool => empty($line['purchase_order_line_id']));
 
         return $this->create(array_merge([
             'bill_date' => now()->toDateString(),
@@ -351,7 +354,7 @@ class VendorBillService
             'source_number' => $goodsReceipt->receipt_number,
             'source_revision' => $goodsReceipt->revision_no,
             'lines' => $lines,
-        ], $overrides, ['lines' => $lines]));
+        ], $overrides, ['lines' => $lines]), ['suppress_auto_post' => $hasUnpricedLine]);
     }
 
     public function approve(VendorBill $bill): VendorBill
@@ -449,6 +452,10 @@ class VendorBillService
      */
     private function reversePostingEffects(VendorBill $bill, string $reason): array
     {
+        // Draft/approved belum pernah diposting: tidak ada jurnal, stok, alokasi, atau progres sumber yang perlu dibalik.
+        if (in_array($bill->status, ['draft', 'approved'], true)) {
+            return [[], [], collect()];
+        }
         $bill->load('lines');
         $journalIds = $this->voidEffectService->voidJournalsForSource('vendor_bill', (int) $bill->id, $reason);
         $movementIds = $this->voidEffectService->voidStockMovementsForSource('vendor_bill', (int) $bill->id, $reason);
@@ -767,27 +774,25 @@ class VendorBillService
                 throw ApiException::make('BILL_QUANTITY_EXCEEDS_REMAINING', 'Bill quantity exceeds remaining received quantity.', 422);
             }
             $orderLine = $line->purchase_order_line_id ? PurchaseOrderLine::query()->find($line->purchase_order_line_id) : null;
-            if (! $orderLine) {
-                throw ApiException::make('GOODS_RECEIPT_PRICING_SOURCE_MISSING', 'Unable to resolve goods receipt price from its purchase order source.', 422);
-            }
 
             return [
-                'purchase_order_line_id' => $line->purchase_order_line_id,
+                'purchase_order_line_id' => $orderLine?->id,
                 'goods_receipt_line_id' => $line->id,
                 'product_id' => $line->product_id,
                 'product_code' => $line->product_code,
                 'description' => $line->description,
                 'quantity' => $quantity,
                 'unit_id' => $line->unit_id,
-                'unit_price' => $orderLine->unit_price,
-                'discount_type' => $orderLine->discount_type,
-                'discount_value' => $orderLine->discount_value,
-                'tax_id' => $orderLine->tax_id,
-                'tax_rate' => $orderLine->tax_rate,
+                // Tanpa baris Pesanan Pembelian, harga diisi manual di tagihan (default 0).
+                'unit_price' => $orderLine?->unit_price ?? 0,
+                'discount_type' => $orderLine?->discount_type,
+                'discount_value' => $orderLine?->discount_value,
+                'tax_id' => $orderLine?->tax_id,
+                'tax_rate' => $orderLine?->tax_rate ?? 0,
                 'warehouse_id' => $line->warehouse_id,
                 'department_id' => $line->department_id,
                 'project_id' => $line->project_id,
-                'expense_account_id' => $line->expense_account_id ?? $orderLine->expense_account_id,
+                'expense_account_id' => $line->expense_account_id ?? $orderLine?->expense_account_id,
                 'source_line_type' => 'goods_receipt_line',
                 'source_line_id' => $line->id,
                 'sort_order' => $line->sort_order,

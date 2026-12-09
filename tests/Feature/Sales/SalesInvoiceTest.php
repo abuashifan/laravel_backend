@@ -11,6 +11,7 @@ use App\Modules\MasterData\Models\Product;
 use App\Modules\MasterData\Models\Unit;
 use App\Modules\Sales\Models\CustomerDeposit;
 use App\Modules\Sales\Models\CustomerDepositAllocation;
+use App\Modules\Sales\Models\DeliveryOrder;
 use App\Modules\Sales\Models\DeliveryOrderLine;
 use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\Sales\Models\SalesOrder;
@@ -610,6 +611,52 @@ class SalesInvoiceTest extends SalesTestCase
             'proforma_date' => '2026-05-20',
             'lines' => [['description' => 'Service', 'quantity' => 2, 'unit_price' => 100, 'tax_rate' => 11]],
         ], $overrides);
+    }
+
+    public function test_voiding_invoice_from_delivery_returns_order_and_delivery_to_delivered(): void
+    {
+        $ctx = $this->setUpTenant();
+        $this->seedMappings();
+        $this->patchJson('/api/settings/company/accounting', ['transaction_edit_mode' => 'open'], $ctx['headers'])->assertOk();
+        $order = $this->createSalesOrder($ctx, [
+            'is_taxable' => false,
+            'lines' => [['description' => 'Goods', 'quantity' => 4, 'unit_price' => 125]],
+        ]);
+        $delivery = $this->postJson('/api/sales/delivery-orders/from-sales-order/'.$order['id'], [], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/sales/delivery-orders/'.$delivery['id'].'/deliver', [], $ctx['headers'])->assertOk();
+        $invoice = $this->postJson('/api/sales/invoices/from-delivery-order/'.$delivery['id'], [], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/sales/invoices/'.$invoice['id'].'/post', [], $ctx['headers'])->assertOk();
+        $this->assertSame('invoiced', SalesOrder::query()->find($order['id'])->status);
+
+        $this->deleteJson('/api/sales/invoices/'.$invoice['id'], ['reason' => 'salah'], $ctx['headers'])->assertOk();
+
+        // Pengiriman masih ada, jadi pesanan kembali "terkirim", bukan "confirmed".
+        $this->assertSame('delivered', SalesOrder::query()->find($order['id'])->status);
+        $this->assertSame('delivered', DeliveryOrder::query()->find($delivery['id'])->status);
+        $this->assertSame(0.0, (float) SalesOrderLine::query()->where('sales_order_id', $order['id'])->sum('invoiced_quantity'));
+
+        // Hapus pengiriman: pesanan kembali ke awal.
+        $this->deleteJson('/api/sales/delivery-orders/'.$delivery['id'], ['reason' => 'salah'], $ctx['headers'])->assertOk();
+        $this->assertSame('confirmed', SalesOrder::query()->find($order['id'])->status);
+    }
+
+    public function test_voiding_draft_invoice_does_not_touch_progress_of_another_posted_invoice(): void
+    {
+        $ctx = $this->setUpTenant();
+        $this->seedMappings();
+        $order = $this->createSalesOrder($ctx, [
+            'is_taxable' => false,
+            'lines' => [['description' => 'Service', 'quantity' => 5, 'unit_price' => 100]],
+        ]);
+        $lineId = $order['lines'][0]['id'];
+        $posted = $this->postJson('/api/sales/invoices/from-sales-order/'.$order['id'], ['lines' => [['sales_order_line_id' => $lineId, 'quantity' => 2]]], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/sales/invoices/'.$posted['id'].'/post', [], $ctx['headers'])->assertOk();
+        $draft = $this->postJson('/api/sales/invoices/from-sales-order/'.$order['id'], ['lines' => [['sales_order_line_id' => $lineId, 'quantity' => 1]]], $ctx['headers'])->assertStatus(201)->json('data');
+
+        $this->patchJson('/api/sales/invoices/'.$draft['id'].'/void', ['reason' => 'batal'], $ctx['headers'])->assertOk();
+
+        $this->assertSame(2.0, (float) SalesOrderLine::query()->findOrFail($lineId)->invoiced_quantity);
+        $this->assertSame('partially_invoiced', SalesOrder::query()->find($order['id'])->status);
     }
 
     private function createSalesOrder(array $ctx, array $overrides = []): array

@@ -178,6 +178,42 @@ class DeliveryOrderTest extends SalesTestCase
             ->assertJsonCount(0, 'data');
     }
 
+    public function test_deleting_delivery_returns_sales_order_to_confirmed_each_time(): void
+    {
+        $ctx = $this->setUpTenant();
+        $this->patchJson('/api/settings/company/accounting', ['transaction_edit_mode' => 'open'], $ctx['headers'])->assertOk();
+        $order = $this->createSalesOrder($ctx);
+
+        foreach ([1, 2] as $round) {
+            $delivery = $this->postJson('/api/sales/delivery-orders/from-sales-order/'.$order['id'], [], $ctx['headers'])->assertStatus(201)->json('data');
+            $this->patchJson('/api/sales/delivery-orders/'.$delivery['id'].'/deliver', [], $ctx['headers'])->assertOk();
+            $this->assertSame('delivered', SalesOrder::query()->find($order['id'])->status);
+
+            $this->deleteJson('/api/sales/delivery-orders/'.$delivery['id'], ['reason' => 'salah'], $ctx['headers'])->assertOk();
+
+            $this->assertSame(0.0, (float) SalesOrderLine::query()->where('sales_order_id', $order['id'])->sum('delivered_quantity'), "putaran {$round}");
+            $this->assertSame('confirmed', SalesOrder::query()->find($order['id'])->status, "putaran {$round}");
+        }
+    }
+
+    public function test_voiding_one_of_two_partial_deliveries_leaves_order_partially_delivered(): void
+    {
+        $ctx = $this->setUpTenant();
+        $order = $this->createSalesOrder($ctx);
+        $lineId = $order['lines'][0]['id'];
+        $first = $this->postJson('/api/sales/delivery-orders/from-sales-order/'.$order['id'], ['lines' => [['sales_order_line_id' => $lineId, 'quantity' => 1]]], $ctx['headers'])->assertStatus(201)->json('data');
+        $second = $this->postJson('/api/sales/delivery-orders/from-sales-order/'.$order['id'], ['lines' => [['sales_order_line_id' => $lineId, 'quantity' => 1]]], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/sales/delivery-orders/'.$first['id'].'/deliver', [], $ctx['headers'])->assertOk();
+        $this->patchJson('/api/sales/delivery-orders/'.$second['id'].'/deliver', [], $ctx['headers'])->assertOk();
+        $this->assertSame('delivered', SalesOrder::query()->find($order['id'])->status);
+
+        $this->patchJson('/api/sales/delivery-orders/'.$second['id'].'/void', ['reason' => 'salah'], $ctx['headers'])->assertOk();
+        $this->assertSame('partially_delivered', SalesOrder::query()->find($order['id'])->status);
+
+        $this->patchJson('/api/sales/delivery-orders/'.$first['id'].'/void', ['reason' => 'salah'], $ctx['headers'])->assertOk();
+        $this->assertSame('confirmed', SalesOrder::query()->find($order['id'])->status);
+    }
+
     private function createSalesOrder(array $ctx, array $overrides = []): array
     {
         return $this->postJson('/api/sales/orders', array_replace_recursive([

@@ -133,6 +133,25 @@ class GoodsReceiptTest extends PurchaseTestCase
         $this->assertSame(0.0, (float) PurchaseOrderLine::query()->find($order['lines'][0]['id'])->received_quantity);
     }
 
+    public function test_deleting_receipt_returns_order_to_confirmed_each_time(): void
+    {
+        $ctx = $this->setUpTenant();
+        $this->seedPurchaseMappings(interim: true);
+        $this->patchJson('/api/settings/company/accounting', ['transaction_edit_mode' => 'open'], $ctx['headers'])->assertOk();
+        $order = $this->createOrder($ctx);
+
+        foreach ([1, 2] as $round) {
+            $receipt = $this->postJson('/api/purchase/goods-receipts/from-purchase-order/'.$order['id'], [], $ctx['headers'])->assertStatus(201)->json('data');
+            $this->patchJson('/api/purchase/goods-receipts/'.$receipt['id'].'/receive', [], $ctx['headers'])->assertOk();
+            $this->assertSame('received', PurchaseOrder::query()->find($order['id'])->status, "putaran {$round}");
+
+            $this->deleteJson('/api/purchase/goods-receipts/'.$receipt['id'], ['reason' => 'salah'], $ctx['headers'])->assertOk();
+
+            $this->assertSame(0.0, (float) PurchaseOrderLine::query()->where('purchase_order_id', $order['id'])->sum('received_quantity'), "putaran {$round}");
+            $this->assertSame('confirmed', PurchaseOrder::query()->find($order['id'])->status, "putaran {$round}");
+        }
+    }
+
     public function test_permission_denied_for_viewer(): void
     {
         $ctx = $this->setUpTenant('viewer');

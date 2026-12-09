@@ -2,10 +2,12 @@
 
 namespace Tests\Feature\Purchase;
 
+use App\Modules\Inventory\Models\StockBalance;
 use App\Modules\Inventory\Models\StockMovement;
 use App\Modules\MasterData\Models\Product;
 use App\Modules\MasterData\Models\Unit;
 use App\Modules\MasterData\Models\Warehouse;
+use App\Modules\Purchase\Models\GoodsReceipt;
 use App\Modules\Purchase\Models\GoodsReceiptLine;
 use App\Modules\Purchase\Models\PurchaseOrder;
 use App\Modules\Purchase\Models\PurchaseOrderLine;
@@ -352,5 +354,86 @@ class VendorBillTest extends PurchaseTestCase
     {
         $ctx = $this->setUpTenant('viewer');
         $this->postJson('/api/purchase/bills', $this->vendorBillPayload(), $ctx['headers'])->assertStatus(403);
+    }
+
+    public function test_deleting_posted_bill_returns_receipt_and_order_to_received(): void
+    {
+        $ctx = $this->setUpTenant();
+        $this->seedPurchaseMappings(interim: true);
+        $this->patchJson('/api/settings/company/accounting', ['transaction_edit_mode' => 'open'], $ctx['headers'])->assertOk();
+        $order = $this->postJson('/api/purchase/orders', $this->purchaseOrderPayload(['is_taxable' => false]), $ctx['headers'])->assertStatus(201)->json('data');
+        $receipt = $this->postJson('/api/purchase/goods-receipts/from-purchase-order/'.$order['id'], [], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/purchase/goods-receipts/'.$receipt['id'].'/receive', [], $ctx['headers'])->assertOk();
+        $bill = $this->postJson('/api/purchase/bills/from-goods-receipt/'.$receipt['id'], [], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/purchase/bills/'.$bill['id'].'/post', [], $ctx['headers'])->assertOk();
+        $this->assertSame('billed', PurchaseOrder::query()->find($order['id'])->status);
+
+        $this->deleteJson('/api/purchase/bills/'.$bill['id'], ['reason' => 'salah'], $ctx['headers'])->assertOk();
+
+        $this->assertSame('received', PurchaseOrder::query()->find($order['id'])->status);
+        $this->assertSame('received', GoodsReceipt::query()->find($receipt['id'])->status);
+
+        $this->deleteJson('/api/purchase/goods-receipts/'.$receipt['id'], ['reason' => 'salah'], $ctx['headers'])->assertOk();
+        $this->assertSame('confirmed', PurchaseOrder::query()->find($order['id'])->status);
+    }
+
+    public function test_voiding_draft_bill_does_not_touch_progress_of_another_posted_bill(): void
+    {
+        $ctx = $this->setUpTenant();
+        $this->seedPurchaseMappings(interim: true);
+        $order = $this->postJson('/api/purchase/orders', $this->purchaseOrderPayload([
+            'is_taxable' => false,
+            'lines' => [['product_id' => $this->defaultStockProductId, 'description' => 'Stock', 'quantity' => 4, 'unit_id' => $this->defaultUnitId, 'unit_price' => 80, 'warehouse_id' => $this->defaultWarehouseId]],
+        ]), $ctx['headers'])->assertStatus(201)->json('data');
+        $receipt = $this->postJson('/api/purchase/goods-receipts/from-purchase-order/'.$order['id'], [], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/purchase/goods-receipts/'.$receipt['id'].'/receive', [], $ctx['headers'])->assertOk();
+        $lineId = $receipt['lines'][0]['id'];
+        $posted = $this->postJson('/api/purchase/bills/from-goods-receipt/'.$receipt['id'], ['lines' => [['goods_receipt_line_id' => $lineId, 'quantity' => 2]]], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/purchase/bills/'.$posted['id'].'/post', [], $ctx['headers'])->assertOk();
+        $draft = $this->postJson('/api/purchase/bills/from-goods-receipt/'.$receipt['id'], ['lines' => [['goods_receipt_line_id' => $lineId, 'quantity' => 1]]], $ctx['headers'])->assertStatus(201)->json('data');
+
+        $this->patchJson('/api/purchase/bills/'.$draft['id'].'/void', ['reason' => 'batal'], $ctx['headers'])->assertOk();
+
+        $this->assertSame(2.0, (float) GoodsReceiptLine::query()->findOrFail($lineId)->billed_quantity);
+    }
+
+    public function test_bill_from_receipt_without_purchase_order_is_draft_with_manual_price(): void
+    {
+        $ctx = $this->setUpTenant();
+        $this->seedPurchaseMappings(interim: true);
+        CompanyAccountingSetting::query()->where('company_id', $ctx['company']->id)->update([
+            'transaction_workflow_mode' => 'simple_auto_post',
+            'auto_post_transactions' => true,
+            'approval_enabled' => false,
+        ]);
+        // Penerimaan tanpa PO dinilai dengan rata-rata persediaan yang sudah ada.
+        StockBalance::query()->create([
+            'product_id' => $this->defaultStockProductId,
+            'warehouse_id' => $this->defaultWarehouseId,
+            'quantity_on_hand' => 10,
+            'quantity_available' => 10,
+            'average_cost' => 120,
+            'total_value' => 1200,
+        ]);
+        $receipt = $this->postJson('/api/purchase/goods-receipts', $this->goodsReceiptPayload(), $ctx['headers'])->assertStatus(201)->json('data');
+        if ($receipt['status'] !== 'received') {
+            $this->patchJson('/api/purchase/goods-receipts/'.$receipt['id'].'/receive', [], $ctx['headers'])->assertOk();
+        }
+
+        // Tanpa Pesanan Pembelian tidak ada sumber harga: tagihan tetap draft dan harga 0 sampai diisi.
+        $bill = $this->postJson('/api/purchase/bills/from-goods-receipt/'.$receipt['id'], [], $ctx['headers'])
+            ->assertStatus(201)
+            ->assertJsonPath('data.status', 'draft')
+            ->assertJsonPath('data.goods_receipt_id', $receipt['id'])
+            ->assertJsonPath('data.lines.0.quantity', 2)
+            ->assertJsonPath('data.lines.0.unit_price', 0)
+            ->json('data');
+
+        $this->patchJson('/api/purchase/bills/'.$bill['id'], [
+            'lines' => [['goods_receipt_line_id' => $bill['lines'][0]['goods_receipt_line_id'], 'product_id' => $bill['lines'][0]['product_id'], 'description' => 'Office chair', 'quantity' => 2, 'unit_id' => $bill['lines'][0]['unit_id'], 'warehouse_id' => $bill['lines'][0]['warehouse_id'], 'unit_price' => 150]],
+        ], $ctx['headers'])->assertOk();
+        $this->patchJson('/api/purchase/bills/'.$bill['id'].'/post', [], $ctx['headers'])
+            ->assertOk()
+            ->assertJsonPath('data.grand_total', 300);
     }
 }

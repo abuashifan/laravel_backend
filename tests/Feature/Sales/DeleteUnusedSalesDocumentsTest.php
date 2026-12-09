@@ -45,6 +45,20 @@ class DeleteUnusedSalesDocumentsTest extends SalesTestCase
         $this->assertSame(0, SalesOrder::query()->count());
     }
 
+    public function test_deleting_the_order_makes_the_quotation_convertible_again(): void
+    {
+        $ctx = $this->setUpTenant();
+        $quotation = $this->postJson('/api/sales/quotations', $this->quotationPayload(), $ctx['headers'])->assertStatus(201)->json('data');
+        $order = $this->postJson('/api/sales/orders/from-quotation/'.$quotation['id'], [], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->assertSame('converted', SalesQuotation::query()->find($quotation['id'])->status);
+
+        $this->patchJson('/api/settings/company/accounting', ['transaction_edit_mode' => 'open'], $ctx['headers'])->assertOk();
+        $this->deleteJson('/api/sales/orders/'.$order['id'], [], $ctx['headers'])->assertOk();
+
+        $this->assertSame('approved', SalesQuotation::query()->find($quotation['id'])->status);
+        $this->postJson('/api/sales/orders/from-quotation/'.$quotation['id'], [], $ctx['headers'])->assertStatus(201);
+    }
+
     public function test_order_with_delivery_cannot_be_deleted_in_open_mode(): void
     {
         $ctx = $this->setUpTenant();
