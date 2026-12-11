@@ -87,11 +87,7 @@ class PurchaseWorkflowIntegrationTest extends PurchaseTestCase
         $return = $this->postJson('/api/purchase/returns/from-bill/'.$postedBill['id'], [
             'lines' => [[
                 'vendor_bill_line_id' => $postedBill['lines'][0]['id'],
-                'description' => $postedBill['lines'][0]['description'],
                 'quantity' => 1,
-                'unit_price' => 100,
-                'tax_amount' => 22,
-                'line_total' => 122,
             ]],
         ], $ctx['headers'])->assertStatus(201)->json('data');
         $this->patchJson('/api/purchase/returns/'.$return['id'].'/post', [], $ctx['headers'])->assertStatus(200);
@@ -103,7 +99,7 @@ class PurchaseWorkflowIntegrationTest extends PurchaseTestCase
         $this->getJson('/api/purchase/ap/reconciliation', $ctx['headers'])
             ->assertStatus(200)
             ->assertJsonPath('data.is_reconciled', true)
-            ->assertJsonPath('data.subsidiary_balance', 0);
+            ->assertJsonPath('data.subsidiary_balance', 11);
     }
 
     public function test_direct_bill_discount_and_goods_receipt_stock_rule(): void

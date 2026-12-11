@@ -5,8 +5,6 @@ namespace App\Modules\Sales\Services;
 use App\Modules\Inventory\Services\InventorySalesIntegrationService;
 use App\Modules\Journal\Models\JournalEntry;
 use App\Modules\MasterData\Models\AccountMapping;
-use App\Modules\MasterData\Models\Product;
-use App\Modules\MasterData\Models\Warehouse;
 use App\Modules\Sales\Models\DeliveryOrder;
 use App\Modules\Sales\Models\DeliveryOrderLine;
 use App\Modules\Sales\Models\SalesInvoice;
@@ -84,8 +82,8 @@ class SalesReturnService
         if (! $company) {
             throw ApiException::make('COMPANY_NOT_FOUND', 'Company context not resolved.', 422);
         }
+        [$data, $lines] = $this->resolveFromSource($data, (array) $data['lines']);
         $this->ensureCustomerExists((int) $data['customer_id']);
-        $lines = $this->normalizeReturnLines((array) $data['lines']);
         $this->validateReturnedQuantities($lines);
         $totals = $this->totals($lines);
 
@@ -100,7 +98,10 @@ class SalesReturnService
 
     private function updateDraft(SalesReturn $return, array $data): SalesReturn
     {
-        $lines = $this->normalizeReturnLines((array) ($data['lines'] ?? $return->lines()->get()->toArray()));
+        [$data, $lines] = $this->resolveFromSource(
+            array_merge(['sales_invoice_id' => $return->sales_invoice_id, 'delivery_order_id' => $return->delivery_order_id], $data),
+            (array) ($data['lines'] ?? $return->lines()->get()->toArray()),
+        );
         $this->validateReturnedQuantities($lines, $return);
 
         return DB::connection('tenant')->transaction(function () use ($return, $data, $lines) {
@@ -112,11 +113,32 @@ class SalesReturnService
         });
     }
 
+    /**
+     * Retur dari faktur: tiap baris membawa sisa jumlah yang belum diretur. Harga, diskon, dan pajak
+     * tidak dikirim dari sini; `create()` mengambilnya dari baris faktur.
+     */
     public function createFromSalesInvoice(SalesInvoice $invoice, array $overrides = []): SalesReturn
     {
+        $this->guardReturnableInvoice($invoice);
         $invoice->loadMissing('lines');
+        $requested = collect((array) ($overrides['lines'] ?? []))->keyBy(fn (array $line) => (string) ($line['sales_invoice_line_id'] ?? $line['source_line_id'] ?? ''));
+        $lines = $invoice->lines->map(function (SalesInvoiceLine $line) use ($requested): ?array {
+            $remaining = max(0, (float) $line->quantity - (float) $line->returned_quantity);
+            if ($remaining <= 0 || ($requested->isNotEmpty() && ! $requested->has((string) $line->id))) {
+                return null;
+            }
+            $quantity = $requested->isEmpty() ? $remaining : (float) ($requested->get((string) $line->id)['quantity'] ?? 0);
+            if ($quantity <= 0 || $quantity > $remaining) {
+                throw ApiException::make('RETURN_QUANTITY_EXCEEDS_INVOICED', 'Return quantity exceeds invoiced quantity.', 422);
+            }
 
-        return $this->create(array_merge(['return_date' => now()->toDateString(), 'customer_id' => $invoice->customer_id, 'sales_invoice_id' => $invoice->id, 'currency_code' => $invoice->currency_code, 'exchange_rate' => $invoice->exchange_rate, 'source_type' => 'sales_invoice', 'source_id' => $invoice->id, 'source_number' => $invoice->invoice_number, 'source_revision' => $invoice->revision_no, 'lines' => $invoice->lines->map(fn ($line) => ['sales_invoice_line_id' => $line->id, 'product_id' => $line->product_id, 'product_code' => $line->product_code, 'description' => $line->description, 'quantity' => $line->quantity, 'unit_id' => $line->unit_id, 'unit_price' => $line->unit_price, 'discount_amount' => $line->discount_amount, 'tax_amount' => $line->tax_amount, 'line_total' => $line->line_total, 'warehouse_id' => $line->warehouse_id, 'department_id' => $line->department_id, 'project_id' => $line->project_id, 'source_line_type' => 'sales_invoice_line', 'source_line_id' => $line->id, 'sort_order' => $line->sort_order])->toArray()], $overrides));
+            return ['sales_invoice_line_id' => $line->id, 'quantity' => $quantity];
+        })->filter()->values()->all();
+        if ($lines === []) {
+            throw ApiException::make('SALES_INVOICE_FULLY_RETURNED', 'Faktur ini tidak punya sisa barang yang bisa diretur.', 422);
+        }
+
+        return $this->create(array_merge(['return_date' => now()->toDateString(), 'customer_id' => $invoice->customer_id, 'sales_invoice_id' => $invoice->id, 'currency_code' => $invoice->currency_code, 'exchange_rate' => $invoice->exchange_rate], $overrides, ['lines' => $lines]));
     }
 
     public function createFromDeliveryOrder(DeliveryOrder $deliveryOrder, array $overrides = []): SalesReturn
@@ -124,10 +146,27 @@ class SalesReturnService
         if (in_array((string) $deliveryOrder->status, ['cancelled', 'void', 'closed'], true)) {
             throw ApiException::make('SOURCE_NOT_CONVERTIBLE', 'Delivery order is not available for conversion.', 422);
         }
+        $this->guardReturnableDelivery($deliveryOrder);
 
         $deliveryOrder->loadMissing('lines');
+        $requested = collect((array) ($overrides['lines'] ?? []))->keyBy(fn (array $line) => (string) ($line['delivery_order_line_id'] ?? $line['source_line_id'] ?? ''));
+        $lines = $deliveryOrder->lines->map(function (DeliveryOrderLine $line) use ($requested): ?array {
+            $remaining = max(0, (float) $line->quantity - (float) $line->returned_quantity);
+            if ($remaining <= 0 || ($requested->isNotEmpty() && ! $requested->has((string) $line->id))) {
+                return null;
+            }
+            $quantity = $requested->isEmpty() ? $remaining : (float) ($requested->get((string) $line->id)['quantity'] ?? 0);
+            if ($quantity <= 0 || $quantity > $remaining) {
+                throw ApiException::make('RETURN_QUANTITY_EXCEEDS_DELIVERED', 'Return quantity exceeds delivered quantity.', 422);
+            }
 
-        return $this->create(array_merge(['return_date' => now()->toDateString(), 'customer_id' => $deliveryOrder->customer_id, 'delivery_order_id' => $deliveryOrder->id, 'source_type' => 'delivery_order', 'source_id' => $deliveryOrder->id, 'source_number' => $deliveryOrder->delivery_number, 'source_revision' => $deliveryOrder->revision_no, 'lines' => $deliveryOrder->lines->map(fn ($line) => ['delivery_order_line_id' => $line->id, 'product_id' => $line->product_id, 'product_code' => $line->product_code, 'description' => $line->description, 'quantity' => $line->quantity, 'unit_id' => $line->unit_id, 'unit_price' => 0, 'line_total' => 0, 'warehouse_id' => $line->warehouse_id, 'department_id' => $line->department_id, 'project_id' => $line->project_id, 'source_line_type' => 'delivery_order_line', 'source_line_id' => $line->id, 'sort_order' => $line->sort_order])->toArray()], $overrides));
+            return ['delivery_order_line_id' => $line->id, 'quantity' => $quantity];
+        })->filter()->values()->all();
+        if ($lines === []) {
+            throw ApiException::make('DELIVERY_ORDER_FULLY_RETURNED', 'Pengiriman ini tidak punya sisa barang yang bisa diretur.', 422);
+        }
+
+        return $this->create(array_merge(['return_date' => now()->toDateString(), 'customer_id' => $deliveryOrder->customer_id, 'delivery_order_id' => $deliveryOrder->id], $overrides, ['lines' => $lines]));
     }
 
     /**
@@ -265,6 +304,8 @@ class SalesReturnService
 
         return DB::connection('tenant')->transaction(function () use ($return) {
             $return->load('lines');
+            // Dua draft retur dari faktur yang sama bisa sama-sama lolos saat dibuat; cek lagi sebelum efeknya berlaku.
+            $this->validateReturnedQuantities($return->lines->toArray());
             $journal = $this->journal($return);
             $return->journal_entry_id = $journal->id;
             $return->status = 'posted';
@@ -299,9 +340,104 @@ class SalesReturnService
         });
     }
 
-    private function normalizeReturnLines(array $lines): array
+    /**
+     * Retur selalu berasal dari satu faktur penjualan atau satu pengiriman barang. Header (pelanggan,
+     * dokumen sumber) dan setiap baris (produk, satuan, gudang, harga, diskon, pajak) diambil dari dokumen
+     * sumber; yang boleh ditentukan pengguna hanya jumlah yang diretur. Harga dari klien diabaikan supaya
+     * nilai retur tidak bisa berbeda dari faktur.
+     *
+     * @param  array<string,mixed>  $data
+     * @param  array<int,array<string,mixed>>  $lines
+     * @return array{0: array<string,mixed>, 1: array<int,array<string,mixed>>}
+     */
+    private function resolveFromSource(array $data, array $lines): array
     {
-        return array_values(array_map(fn (array $line, int $i): array => ['sales_invoice_line_id' => $line['sales_invoice_line_id'] ?? null, 'delivery_order_line_id' => $line['delivery_order_line_id'] ?? null, 'product_id' => $line['product_id'] ?? null, 'product_code' => $line['product_code'] ?? null, 'description' => $line['description'], 'quantity' => (float) $line['quantity'], 'unit_id' => $line['unit_id'] ?? (! empty($line['product_id']) ? Product::query()->whereKey((int) $line['product_id'])->value('unit_id') : null), 'unit_price' => (float) ($line['unit_price'] ?? 0), 'discount_amount' => (float) ($line['discount_amount'] ?? 0), 'tax_amount' => (float) ($line['tax_amount'] ?? 0), 'line_total' => (float) ($line['line_total'] ?? ((float) ($line['quantity'] ?? 0) * (float) ($line['unit_price'] ?? 0) - (float) ($line['discount_amount'] ?? 0) + (float) ($line['tax_amount'] ?? 0))), 'warehouse_id' => ($line['warehouse_id'] ?? null) ?: ((! empty($line['product_id']) && Product::query()->whereKey((int) $line['product_id'])->value('is_stock_item')) ? Warehouse::query()->where('is_default', true)->where('is_active', true)->value('id') : null), 'department_id' => $line['department_id'] ?? null, 'project_id' => $line['project_id'] ?? null, 'source_line_type' => $line['source_line_type'] ?? null, 'source_line_id' => $line['source_line_id'] ?? null, 'sort_order' => $line['sort_order'] ?? $i, 'metadata' => $line['metadata'] ?? null], $lines, array_keys($lines)));
+        $invoice = null;
+        $delivery = null;
+        $resolved = [];
+
+        foreach (array_values($lines) as $i => $line) {
+            $errorKey = 'lines.'.$i.'.quantity';
+            $quantity = (float) ($line['quantity'] ?? 0);
+            if ($quantity <= 0) {
+                throw ApiException::make('RETURN_QUANTITY_REQUIRED', 'Jumlah retur harus lebih dari 0.', 422, [$errorKey => ['Jumlah retur harus lebih dari 0.']]);
+            }
+            $invoiceLineId = (int) ($line['sales_invoice_line_id'] ?? 0);
+            $deliveryLineId = (int) ($line['delivery_order_line_id'] ?? 0);
+            if ($invoiceLineId === 0 && $deliveryLineId === 0) {
+                throw ApiException::make('RETURN_SOURCE_REQUIRED', 'Retur harus dibuat dari faktur penjualan atau pengiriman barang. Pilih dokumen sumbernya.', 422, ['lines.'.$i => ['Baris retur harus berasal dari dokumen sumber.']]);
+            }
+
+            if ($invoiceLineId !== 0) {
+                $source = SalesInvoiceLine::query()->find($invoiceLineId);
+                if (! $source || $delivery !== null || ($invoice !== null && $invoice->id !== $source->sales_invoice_id)) {
+                    throw ApiException::make('RETURN_SOURCE_MISMATCH', 'Semua baris retur harus berasal dari satu dokumen sumber yang sama.', 422, ['lines.'.$i => ['Baris bukan dari dokumen sumber yang sama.']]);
+                }
+                $invoice ??= SalesInvoice::query()->findOrFail($source->sales_invoice_id);
+                $factor = (float) $source->quantity > 0 ? $quantity / (float) $source->quantity : 0.0;
+                $amounts = [
+                    'unit_price' => (float) $source->unit_price,
+                    'discount_amount' => round((float) $source->discount_amount * $factor, 2),
+                    'tax_amount' => round((float) $source->tax_amount * $factor, 2),
+                    'line_total' => round((float) $source->line_total * $factor, 2),
+                ];
+                $link = ['sales_invoice_line_id' => $source->id, 'delivery_order_line_id' => null, 'source_line_type' => 'sales_invoice_line'];
+            } else {
+                $source = DeliveryOrderLine::query()->find($deliveryLineId);
+                if (! $source || $invoice !== null || ($delivery !== null && $delivery->id !== $source->delivery_order_id)) {
+                    throw ApiException::make('RETURN_SOURCE_MISMATCH', 'Semua baris retur harus berasal dari satu dokumen sumber yang sama.', 422, ['lines.'.$i => ['Baris bukan dari dokumen sumber yang sama.']]);
+                }
+                $delivery ??= DeliveryOrder::query()->findOrFail($source->delivery_order_id);
+                // Pengiriman tidak membawa harga: retur dari pengiriman bernilai 0.
+                $amounts = ['unit_price' => 0.0, 'discount_amount' => 0.0, 'tax_amount' => 0.0, 'line_total' => 0.0];
+                $link = ['sales_invoice_line_id' => null, 'delivery_order_line_id' => $source->id, 'source_line_type' => 'delivery_order_line'];
+            }
+
+            $resolved[] = array_merge($amounts, $link, [
+                'product_id' => $source->product_id,
+                'product_code' => $source->product_code,
+                'description' => $source->description,
+                'quantity' => $quantity,
+                'unit_id' => $source->unit_id,
+                'warehouse_id' => $source->warehouse_id,
+                'department_id' => $source->department_id,
+                'project_id' => $source->project_id,
+                'source_line_id' => $source->id,
+                'sort_order' => $line['sort_order'] ?? $source->sort_order ?? $i,
+                'metadata' => $line['metadata'] ?? null,
+            ]);
+        }
+
+        if ($resolved === []) {
+            throw ApiException::make('RETURN_SOURCE_REQUIRED', 'Retur harus dibuat dari faktur penjualan atau pengiriman barang. Pilih dokumen sumbernya.', 422);
+        }
+
+        if ($invoice !== null) {
+            $this->guardReturnableInvoice($invoice);
+            $data = array_merge($data, ['sales_invoice_id' => $invoice->id, 'delivery_order_id' => null, 'customer_id' => $invoice->customer_id,
+                'currency_code' => $invoice->currency_code, 'exchange_rate' => $invoice->exchange_rate,
+                'source_type' => 'sales_invoice', 'source_id' => $invoice->id, 'source_number' => $invoice->invoice_number, 'source_revision' => $invoice->revision_no]);
+        } else {
+            $this->guardReturnableDelivery($delivery);
+            $data = array_merge($data, ['sales_invoice_id' => null, 'delivery_order_id' => $delivery->id, 'customer_id' => $delivery->customer_id,
+                'source_type' => 'delivery_order', 'source_id' => $delivery->id, 'source_number' => $delivery->delivery_number, 'source_revision' => $delivery->revision_no]);
+        }
+
+        return [$data, $resolved];
+    }
+
+    private function guardReturnableInvoice(SalesInvoice $invoice): void
+    {
+        if (in_array((string) $invoice->status, ['draft', 'approved', 'void', 'cancelled'], true)) {
+            throw ApiException::make('RETURN_SOURCE_NOT_POSTED', 'Retur hanya bisa dibuat dari faktur penjualan yang sudah diposting.', 422);
+        }
+    }
+
+    private function guardReturnableDelivery(DeliveryOrder $delivery): void
+    {
+        if (! in_array((string) $delivery->status, ['shipped', 'delivered', 'partially_invoiced', 'invoiced'], true)) {
+            throw ApiException::make('RETURN_SOURCE_NOT_POSTED', 'Retur hanya bisa dibuat dari pengiriman barang yang sudah dikirim.', 422);
+        }
     }
 
     private function validateReturnedQuantities(array $lines, ?SalesReturn $current = null): void

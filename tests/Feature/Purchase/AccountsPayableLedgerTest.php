@@ -39,11 +39,7 @@ class AccountsPayableLedgerTest extends PurchaseTestCase
         $return = $this->postJson('/api/purchase/returns/from-bill/'.$bill['id'], [
             'lines' => [[
                 'vendor_bill_line_id' => $bill['lines'][0]['id'],
-                'description' => $bill['lines'][0]['description'],
                 'quantity' => 1,
-                'unit_price' => 100,
-                'tax_amount' => 22,
-                'line_total' => 122,
             ]],
         ], $ctx['headers'])->assertStatus(201)->json('data');
         $this->patchJson('/api/purchase/returns/'.$return['id'].'/post', [], $ctx['headers'])->assertStatus(200);
@@ -53,12 +49,12 @@ class AccountsPayableLedgerTest extends PurchaseTestCase
             ->json('data.movements');
 
         $this->assertSame(['vendor_bill', 'vendor_deposit_allocation', 'vendor_payment', 'purchase_return'], array_column($ledger, 'document_type'));
-        $this->assertSame(0.0, (float) end($ledger)['balance']);
+        $this->assertSame(11.0, (float) end($ledger)['balance']);
 
         $this->getJson('/api/purchase/ap/reconciliation', $ctx['headers'])
             ->assertStatus(200)
             ->assertJsonPath('data.is_reconciled', true)
-            ->assertJsonPath('data.subsidiary_balance', 0);
+            ->assertJsonPath('data.subsidiary_balance', 11);
     }
 
     public function test_open_bills_and_vendor_summary(): void
