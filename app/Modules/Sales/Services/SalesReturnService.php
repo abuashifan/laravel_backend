@@ -442,18 +442,20 @@ class SalesReturnService
 
     private function validateReturnedQuantities(array $lines, ?SalesReturn $current = null): void
     {
-        foreach ($lines as $line) {
+        foreach ($lines as $i => $line) {
             if ($line['sales_invoice_line_id']) {
                 $invoiceLine = SalesInvoiceLine::query()->findOrFail((int) $line['sales_invoice_line_id']);
                 $currentQty = $current ? (float) $current->lines()->where('sales_invoice_line_id', $invoiceLine->id)->sum('quantity') : 0.0;
-                if ((float) $line['quantity'] > (float) $invoiceLine->quantity - (float) $invoiceLine->returned_quantity + $currentQty) {
-                    throw ApiException::make('RETURN_QUANTITY_EXCEEDS_INVOICED', 'Return quantity exceeds invoiced quantity.', 422);
+                $remaining = max(0, (float) $invoiceLine->quantity - (float) $invoiceLine->returned_quantity + $currentQty);
+                if ((float) $line['quantity'] > $remaining) {
+                    throw ApiException::make('RETURN_QUANTITY_EXCEEDS_INVOICED', 'Return quantity exceeds invoiced quantity.', 422, ['lines.'.$i.'.quantity' => ['Jumlah retur melebihi sisa yang bisa diretur (sisa '.rtrim(rtrim(number_format($remaining, 4, '.', ''), '0'), '.').').']]);
                 }
             } if ($line['delivery_order_line_id']) {
                 $deliveryLine = DeliveryOrderLine::query()->findOrFail((int) $line['delivery_order_line_id']);
                 $currentQty = $current ? (float) $current->lines()->where('delivery_order_line_id', $deliveryLine->id)->sum('quantity') : 0.0;
-                if ((float) $line['quantity'] > (float) $deliveryLine->quantity - (float) $deliveryLine->returned_quantity + $currentQty) {
-                    throw ApiException::make('RETURN_QUANTITY_EXCEEDS_DELIVERED', 'Return quantity exceeds delivered quantity.', 422);
+                $remaining = max(0, (float) $deliveryLine->quantity - (float) $deliveryLine->returned_quantity + $currentQty);
+                if ((float) $line['quantity'] > $remaining) {
+                    throw ApiException::make('RETURN_QUANTITY_EXCEEDS_DELIVERED', 'Return quantity exceeds delivered quantity.', 422, ['lines.'.$i.'.quantity' => ['Jumlah retur melebihi sisa yang bisa diretur (sisa '.rtrim(rtrim(number_format($remaining, 4, '.', ''), '0'), '.').').']]);
                 }
             }
         }
