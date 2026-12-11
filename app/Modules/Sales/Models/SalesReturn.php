@@ -27,6 +27,11 @@ class SalesReturn extends Model
         return $this->hasMany(SalesReturnLine::class, 'sales_return_id')->orderBy('sort_order');
     }
 
+    public function refunds(): HasMany
+    {
+        return $this->hasMany(SalesReturnRefund::class, 'sales_return_id')->orderBy('id');
+    }
+
     public function customer(): BelongsTo
     {
         return $this->belongsTo(Contact::class, 'customer_id');

@@ -9,6 +9,7 @@ use App\Modules\MasterData\Models\ChartOfAccount;
 use App\Modules\MasterData\Models\Contact;
 use App\Modules\MasterData\Models\Product;
 use App\Modules\Purchase\Models\PurchaseReturn;
+use App\Modules\Purchase\Models\PurchaseReturnRefund;
 use App\Modules\Purchase\Models\VendorBill;
 use App\Modules\Purchase\Models\VendorDeposit;
 use App\Modules\Purchase\Models\VendorDepositAllocation;
@@ -19,6 +20,7 @@ use App\Modules\Sales\Models\CustomerDepositAllocation;
 use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\Sales\Models\SalesReceipt;
 use App\Modules\Sales\Models\SalesReturn;
+use App\Modules\Sales\Models\SalesReturnRefund;
 use App\Modules\Sales\Services\ARSubsidiaryLedgerService;
 use App\Shared\AccountMapping\AccountMappingKey;
 use Illuminate\Database\Query\Builder;
@@ -290,6 +292,7 @@ class ReconciliationReportService
             'sales_invoice' => SalesInvoice::query()->whereIn('id', $this->sourceIds($rows, 'sales_invoice'))->pluck('customer_id', 'id'),
             'sales_receipt' => SalesReceipt::query()->whereIn('id', $this->sourceIds($rows, 'sales_receipt'))->pluck('customer_id', 'id'),
             'sales_return' => SalesReturn::query()->whereIn('id', $this->sourceIds($rows, 'sales_return'))->pluck('customer_id', 'id'),
+            'sales_return_refund' => SalesReturnRefund::query()->whereIn('id', $this->sourceIds($rows, 'sales_return_refund'))->pluck('customer_id', 'id'),
             'customer_deposit_allocation' => CustomerDepositAllocation::query()
                 ->join('sales_invoices', 'sales_invoices.id', '=', 'customer_deposit_allocations.sales_invoice_id')
                 ->whereIn('customer_deposit_allocations.id', $this->sourceIds($rows, 'customer_deposit_allocation'))
@@ -310,6 +313,7 @@ class ReconciliationReportService
             'vendor_bill' => VendorBill::query()->whereIn('id', $this->sourceIds($rows, 'vendor_bill'))->pluck('vendor_id', 'id'),
             'vendor_payment' => VendorPayment::query()->whereIn('id', $this->sourceIds($rows, 'vendor_payment'))->pluck('vendor_id', 'id'),
             'purchase_return' => PurchaseReturn::query()->whereIn('id', $this->sourceIds($rows, 'purchase_return'))->pluck('vendor_id', 'id'),
+            'purchase_return_refund' => PurchaseReturnRefund::query()->whereIn('id', $this->sourceIds($rows, 'purchase_return_refund'))->pluck('vendor_id', 'id'),
             'vendor_deposit_allocation' => VendorDepositAllocation::query()
                 ->join('vendor_bills', 'vendor_bills.id', '=', 'vendor_deposit_allocations.vendor_bill_id')
                 ->whereIn('vendor_deposit_allocations.id', $this->sourceIds($rows, 'vendor_deposit_allocation'))

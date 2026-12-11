@@ -7,6 +7,7 @@ use App\Modules\Purchase\Models\GoodsReceipt;
 use App\Modules\Purchase\Models\PurchaseReturn;
 use App\Modules\Purchase\Models\VendorBill;
 use App\Modules\Purchase\Requests\PurchaseRequestActionRequest;
+use App\Modules\Purchase\Requests\RefundPurchaseReturnRequest;
 use App\Modules\Purchase\Requests\StorePurchaseReturnRequest;
 use App\Modules\Purchase\Requests\UpdatePurchaseReturnRequest;
 use App\Modules\Purchase\Services\PurchaseReturnService;
@@ -78,5 +79,15 @@ class PurchaseReturnController extends Controller
     public function void(PurchaseRequestActionRequest $request, int $id): JsonResponse
     {
         return $this->successResponse($this->service->void(PurchaseReturn::query()->findOrFail($id), $request->validated('reason')), 'Purchase return voided successfully');
+    }
+
+    public function refund(RefundPurchaseReturnRequest $request, int $id): JsonResponse
+    {
+        return $this->successResponse($this->service->refund(PurchaseReturn::query()->findOrFail($id), $request->validated()), 'Purchase return refund recorded successfully', 201);
+    }
+
+    public function voidRefund(PurchaseRequestActionRequest $request, int $id, int $refundId): JsonResponse
+    {
+        return $this->successResponse($this->service->voidRefund(PurchaseReturn::query()->findOrFail($id), $refundId, $request->validated('reason')), 'Purchase return refund voided successfully');
     }
 }

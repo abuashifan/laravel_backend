@@ -7,6 +7,7 @@ use App\Modules\Sales\Models\CustomerDepositAllocation;
 use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\Sales\Models\SalesReceipt;
 use App\Modules\Sales\Models\SalesReturn;
+use App\Modules\Sales\Models\SalesReturnRefund;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Collection;
 
@@ -81,6 +82,7 @@ class ARSubsidiaryLedgerService
                     'payment_count' => $payments->count(),
                     'paid_amount' => round((float) $payments->sum('credit'), 2),
                     'returned_amount' => round((float) $inPeriod->where('document_type', 'sales_return')->sum('credit'), 2),
+                    'refunded_amount' => round((float) $inPeriod->where('document_type', 'sales_return_refund')->sum('debit'), 2),
                     'closing_balance' => $movements === [] ? $opening : end($movements)['balance'],
                     'last_payment_date' => $payments->max('date'),
                     'movements' => $movements,
@@ -104,6 +106,7 @@ class ARSubsidiaryLedgerService
                 'payment_count' => (int) $groups->sum('payment_count'),
                 'paid_amount' => $sum('paid_amount'),
                 'returned_amount' => $sum('returned_amount'),
+                'refunded_amount' => $sum('refunded_amount'),
                 'closing_balance' => $sum('closing_balance'),
             ],
             'invoices' => $groups->all(),
@@ -220,7 +223,8 @@ class ARSubsidiaryLedgerService
             ->merge($this->invoiceMovements($filters))
             ->merge($this->receiptMovements($filters))
             ->merge($this->depositAllocationMovements($filters))
-            ->merge($this->returnMovements($filters));
+            ->merge($this->returnMovements($filters))
+            ->merge($this->returnRefundMovements($filters));
 
         return $movements
             ->sortBy(fn (array $row): string => $row['date'].'-'.$this->movementSortOrder($row['document_type']).'-'.str_pad((string) $row['document_id'], 12, '0', STR_PAD_LEFT))
@@ -397,6 +401,43 @@ class ARSubsidiaryLedgerService
             ->all();
     }
 
+    /**
+     * Uang yang dikembalikan ke pelanggan atas retur dari faktur yang sudah dibayar: menutup saldo kredit
+     * pelanggan yang timbul karena nilai retur melebihi sisa faktur.
+     */
+    private function returnRefundMovements(array $filters): array
+    {
+        return SalesReturnRefund::query()
+            ->with('customer', 'salesReturn', 'salesInvoice.arAccount')
+            ->where('status', 'posted')
+            ->when($filters['customer_id'] ?? null, fn ($query, $customerId) => $query->where('customer_id', $customerId))
+            ->when($filters['invoice_id'] ?? null, fn ($query, $invoiceId) => $query->where('sales_invoice_id', $invoiceId))
+            ->when($filters['start_date'] ?? null, fn ($query, $date) => $query->where('refund_date', '>=', $date))
+            ->when($this->endBefore($filters), fn ($query, $date) => $query->where('refund_date', '<', $date))
+            ->get()
+            ->map(function (SalesReturnRefund $refund): array {
+                $invoice = $refund->salesInvoice;
+
+                return $this->movement(
+                    optional($refund->refund_date)->toDateString(),
+                    $refund->customer_id,
+                    $refund->customer?->name,
+                    'sales_return_refund',
+                    $refund->id,
+                    $refund->salesReturn?->return_number,
+                    'Pengembalian dana retur '.$refund->salesReturn?->return_number,
+                    (float) $refund->amount,
+                    0.0,
+                    'sales_return_refund',
+                    $refund->id,
+                    $invoice?->ar_account_id,
+                    $invoice?->arAccount?->account_code,
+                    $invoice?->arAccount?->account_name,
+                ) + ['invoice_id' => $refund->sales_invoice_id];
+            })
+            ->all();
+    }
+
     private function invoiceBaseQuery(array $filters)
     {
         return SalesInvoice::query()
@@ -477,6 +518,7 @@ class ARSubsidiaryLedgerService
             'sales_receipt' => 20,
             'customer_deposit_allocation' => 30,
             'sales_return' => 40,
+            'sales_return_refund' => 50,
             default => 99,
         };
     }

@@ -27,6 +27,11 @@ class PurchaseReturn extends Model
         return $this->hasMany(PurchaseReturnLine::class, 'purchase_return_id')->orderBy('sort_order');
     }
 
+    public function refunds(): HasMany
+    {
+        return $this->hasMany(PurchaseReturnRefund::class, 'purchase_return_id')->orderBy('id');
+    }
+
     public function vendor(): BelongsTo
     {
         return $this->belongsTo(Contact::class, 'vendor_id');

@@ -9,6 +9,7 @@ use App\Modules\MasterData\Models\Contact;
 use App\Modules\Purchase\Models\GoodsReceipt;
 use App\Modules\Purchase\Models\GoodsReceiptLine;
 use App\Modules\Purchase\Models\PurchaseReturn;
+use App\Modules\Purchase\Models\PurchaseReturnRefund;
 use App\Modules\Purchase\Models\VendorBill;
 use App\Modules\Purchase\Models\VendorBillLine;
 use App\Modules\Purchase\Services\Concerns\HandlesPurchaseDocuments;
@@ -21,9 +22,11 @@ use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
 use App\Shared\TransactionLifecycle\TracksDocumentHistory;
 use App\Shared\TransactionLifecycle\TransactionDateGuardService;
+use App\Shared\TransactionLifecycle\TransactionDependents;
 use App\Shared\TransactionLifecycle\TransactionModule;
 use App\Shared\TransactionLifecycle\TransactionPolicyService;
 use App\Shared\TransactionLifecycle\TransactionVoidEffectService;
+use App\Shared\Validation\BusinessReferenceValidator;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
@@ -74,7 +77,110 @@ class PurchaseReturnService
 
     public function find(int $id): PurchaseReturn
     {
-        return PurchaseReturn::query()->with('lines.product', 'vendor', 'vendorBill', 'goodsReceipt')->findOrFail($id);
+        $return = PurchaseReturn::query()->with('lines.product', 'vendor', 'vendorBill', 'goodsReceipt', 'refunds.cashBankAccount')->findOrFail($id);
+        $summary = $this->refundSummary($return);
+
+        return $return->setAttribute('refundable_amount', $summary['refundable_amount'])->setAttribute('refunded_amount', $summary['refunded_amount']);
+    }
+
+    /**
+     * Uang yang masih harus diterima kembali dari pemasok atas retur ini. Tagihan yang sudah dibayar lebih besar
+     * dari nilainya setelah retur (`dibayar + potongan + retur - total tagihan`) berarti ada kelebihan bayar;
+     * dikurangi pengembalian dana yang sudah dicatat untuk tagihan itu, dan dibatasi nilai retur ini sendiri.
+     *
+     * @return array{refundable_amount: float, refunded_amount: float}
+     */
+    public function refundSummary(PurchaseReturn $return): array
+    {
+        $refunded = round((float) $return->refunds()->where('status', 'posted')->sum('amount'), 2);
+        $bill = $return->vendor_bill_id ? VendorBill::query()->find($return->vendor_bill_id) : null;
+        if ($return->status !== 'posted' || $bill === null) {
+            return ['refundable_amount' => 0.0, 'refunded_amount' => $refunded];
+        }
+
+        $overpaid = max(0.0, (float) $bill->paid_amount + (float) $bill->settlement_discount_amount + (float) $bill->returned_amount - (float) $bill->grand_total);
+        $billRefunded = (float) PurchaseReturnRefund::query()->where('vendor_bill_id', $bill->id)->where('status', 'posted')->sum('amount');
+        $refundable = max(0.0, min((float) $return->grand_total - $refunded, $overpaid - $billRefunded));
+
+        return ['refundable_amount' => round($refundable, 2), 'refunded_amount' => $refunded];
+    }
+
+    /**
+     * Catat uang yang diterima kembali dari pemasok untuk retur yang sudah diposting dari tagihan yang sudah dibayar.
+     * Jurnal: Kas/Bank di debit, Hutang di kredit (menutup saldo debit pemasok).
+     *
+     * @param  array{refund_date: string, amount: numeric-string|float|int, cash_bank_account_id: int, notes?: string|null}  $data
+     */
+    public function refund(PurchaseReturn $return, array $data): PurchaseReturn
+    {
+        return DB::connection('tenant')->transaction(function () use ($return, $data): PurchaseReturn {
+            $return = PurchaseReturn::query()->lockForUpdate()->findOrFail($return->id);
+            if ($return->status !== 'posted') {
+                throw ApiException::make('RETURN_NOT_POSTED', 'Pengembalian dana hanya bisa dicatat untuk retur yang sudah diposting.', 422);
+            }
+            if (! $return->vendor_bill_id) {
+                throw ApiException::make('RETURN_REFUND_NOT_APPLICABLE', 'Retur dari penerimaan barang tidak bernilai uang, jadi tidak ada yang dikembalikan.', 422);
+            }
+            $bill = VendorBill::query()->findOrFail($return->vendor_bill_id);
+            $refundDate = (string) $data['refund_date'];
+            $this->guardDate($refundDate);
+
+            $cash = app(BusinessReferenceValidator::class)->account((int) $data['cash_bank_account_id'], ['asset']);
+            if (! $cash->isCashBank()) {
+                throw ApiException::make('CASH_BANK_ACCOUNT_NOT_VALID', 'Akun kas/bank tidak valid.', 422);
+            }
+
+            $amount = round((float) $data['amount'], 2);
+            $max = $this->refundSummary($return)['refundable_amount'];
+            if ($amount <= 0 || $amount > $max + 0.004) {
+                throw ApiException::make('RETURN_REFUND_EXCEEDS_REFUNDABLE', 'Jumlah pengembalian dana melebihi sisa yang bisa diterima kembali ('.number_format($max, 2, ',', '.').').', 422, ['amount' => ['Maksimal '.number_format($max, 2, ',', '.').'.']]);
+            }
+
+            $refund = PurchaseReturnRefund::query()->create([
+                'purchase_return_id' => $return->id, 'vendor_bill_id' => $bill->id, 'vendor_id' => $return->vendor_id,
+                'refund_date' => $refundDate, 'amount' => $amount, 'cash_bank_account_id' => $cash->id,
+                'status' => 'posted', 'notes' => $data['notes'] ?? null, 'created_by' => auth()->id(),
+            ]);
+
+            $company = $this->tenantContext->company();
+            $journal = JournalEntry::query()->create([
+                'journal_number' => $this->documentNumberService->generate($company, DocumentType::JOURNAL_ENTRY, $refundDate),
+                'journal_date' => $refundDate, 'description' => 'Pengembalian dana retur pembelian '.$return->return_number,
+                'status' => 'posted', 'revision_no' => 1, 'source_type' => 'purchase_return_refund', 'source_id' => $refund->id,
+                'source_number' => $return->return_number, 'source_revision' => 1, 'source_module' => 'purchase',
+                'is_system_generated' => true, 'created_by' => auth()->id(), 'posted_by' => auth()->id(), 'posted_at' => now(),
+            ]);
+            $journal->lines()->createMany([
+                ['account_id' => $cash->id, 'description' => 'Cash/Bank', 'debit' => $amount, 'credit' => 0, 'line_order' => 1],
+                ['account_id' => $this->accountResolver->resolveBillPayableAccountId($bill), 'description' => 'Accounts Payable', 'debit' => 0, 'credit' => $amount, 'line_order' => 2],
+            ]);
+            $refund->forceFill(['journal_entry_id' => $journal->id])->save();
+            $this->auditPurchase($this->auditLogService, 'purchase_return.refunded', $return, 'return_number', ['amount' => $amount, 'refund_id' => $refund->id]);
+
+            return $this->find($return->id);
+        });
+    }
+
+    public function voidRefund(PurchaseReturn $return, int $refundId, ?string $reason): PurchaseReturn
+    {
+        $reason = $this->voidEffectService->requireReason($reason);
+
+        return DB::connection('tenant')->transaction(function () use ($return, $refundId, $reason): PurchaseReturn {
+            $refund = PurchaseReturnRefund::query()->lockForUpdate()->where('purchase_return_id', $return->id)->findOrFail($refundId);
+            if ($refund->status === 'void') {
+                throw ApiException::make('RETURN_REFUND_ALREADY_VOID', 'Pengembalian dana ini sudah dibatalkan.', 422);
+            }
+            $this->guardDate($refund->refund_date->toDateString(), 'void');
+            $reconciled = app(TransactionDependents::class)->reconciledSource('purchase_return_refund', (int) $refund->id);
+            if ($reconciled !== []) {
+                throw ApiException::make('TRANSACTION_HAS_DEPENDENCY', 'Batalkan rekonsiliasi bank sebelum membatalkan pengembalian dana ini.', 422, ['dependents' => $reconciled]);
+            }
+            $this->voidEffectService->voidJournalsForSource('purchase_return_refund', (int) $refund->id, $reason);
+            $refund->forceFill(['status' => 'void', 'voided_by' => auth()->id(), 'voided_at' => now(), 'void_reason' => $reason])->save();
+            $this->auditPurchase($this->auditLogService, 'purchase_return.refund_voided', $return, 'return_number', ['amount' => (float) $refund->amount, 'refund_id' => $refund->id, 'reason' => $reason]);
+
+            return $this->find($return->id);
+        });
     }
 
     public function create(array $data): PurchaseReturn
@@ -125,9 +231,6 @@ class PurchaseReturnService
     public function createFromVendorBill(VendorBill $bill, array $overrides = []): PurchaseReturn
     {
         $bill->loadMissing('lines');
-        if ($bill->status === 'paid') {
-            throw ApiException::make('PAID_BILL_RETURN_BLOCKED', 'Paid bill return is deferred for vendor credit workflow.', 422);
-        }
         $this->guardReturnableBill($bill);
         $requested = collect((array) ($overrides['lines'] ?? []))->keyBy(fn (array $line) => (string) ($line['vendor_bill_line_id'] ?? $line['source_line_id'] ?? ''));
         $lines = $bill->lines->map(function (VendorBillLine $line) use ($requested): ?array {
@@ -253,7 +356,10 @@ class PurchaseReturnService
      */
     public function dependents(PurchaseReturn $return): array
     {
-        return [];
+        return app(TransactionDependents::class)->documents(
+            'pengembalian dana',
+            $return->refunds()->where('status', 'posted')->get()->map(fn (PurchaseReturnRefund $refund): string => number_format((float) $refund->amount, 2, ',', '.').' tgl '.$refund->refund_date->toDateString()),
+        );
     }
 
     private function reopenToDraft(PurchaseReturn $return, string $reason): void
@@ -330,6 +436,10 @@ class PurchaseReturnService
         }
         $reason = $this->voidEffectService->requireReason($reason);
         $this->guardDate((string) $return->return_date, 'void');
+        $refunds = $this->dependents($return);
+        if ($refunds !== []) {
+            throw ApiException::make('TRANSACTION_HAS_DEPENDENCY', 'Batalkan pengembalian dana retur ini lebih dulu.', 422, ['dependents' => $refunds]);
+        }
 
         return DB::connection('tenant')->transaction(function () use ($return, $reason) {
             [$journalIds, $movementIds] = $this->reversePostingEffects($return, $reason);
@@ -483,8 +593,10 @@ class PurchaseReturnService
                 $bill->returned_amount = (float) $bill->returned_amount + (float) $return->grand_total;
                 $bill->balance_due = max(0, (float) $bill->balance_due - (float) $return->grand_total);
                 if ((float) $bill->balance_due <= 0) {
-                    $bill->status = 'paid';
-                } $bill->save();
+                    // Sama dengan faktur penjualan: lunas bila ada pembayaran, "diretur" bila habis oleh retur saja.
+                    $bill->status = (float) $bill->paid_amount > 0 ? 'paid' : 'returned';
+                }
+                $bill->save();
             }
         } foreach ($return->lines as $line) {
             if ($line->vendor_bill_line_id && ($billLine = VendorBillLine::query()->find($line->vendor_bill_line_id))) {
@@ -504,7 +616,11 @@ class PurchaseReturnService
             $maximumDue = round((float) $bill->grand_total - (float) $bill->returned_amount
                 - (float) $bill->paid_amount - (float) $bill->settlement_discount_amount, 2);
             $bill->balance_due = max(0, min($maximumDue, round((float) $bill->balance_due + (float) $return->grand_total, 2)));
-            $bill->status = $bill->balance_due <= 0 ? 'paid' : ($bill->paid_amount > 0 ? 'partially_paid' : 'posted');
+            if ($bill->balance_due > 0) {
+                $bill->status = $bill->paid_amount > 0 ? 'partially_paid' : 'posted';
+            } else {
+                $bill->status = (float) $bill->paid_amount > 0 ? 'paid' : 'returned';
+            }
             $bill->save();
         } foreach ($return->lines as $line) {
             if ($line->vendor_bill_line_id && ($billLine = VendorBillLine::query()->lockForUpdate()->find($line->vendor_bill_line_id))) {
