@@ -5,13 +5,12 @@ namespace App\Modules\Sales\Services;
 use App\Modules\Inventory\Services\InventorySalesIntegrationService;
 use App\Modules\Journal\Models\JournalEntry;
 use App\Modules\MasterData\Models\AccountMapping;
-use App\Modules\MasterData\Models\Product;
-use App\Modules\MasterData\Models\Warehouse;
 use App\Modules\Sales\Models\DeliveryOrder;
 use App\Modules\Sales\Models\DeliveryOrderLine;
 use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\Sales\Models\SalesInvoiceLine;
 use App\Modules\Sales\Models\SalesReturn;
+use App\Modules\Sales\Models\SalesReturnRefund;
 use App\Modules\Sales\Services\Concerns\HandlesSalesDocuments;
 use App\Shared\Api\AppliesListQuery;
 use App\Shared\Audit\AuditLogService;
@@ -22,9 +21,11 @@ use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
 use App\Shared\TransactionLifecycle\TracksDocumentHistory;
 use App\Shared\TransactionLifecycle\TransactionDateGuardService;
+use App\Shared\TransactionLifecycle\TransactionDependents;
 use App\Shared\TransactionLifecycle\TransactionModule;
 use App\Shared\TransactionLifecycle\TransactionPolicyService;
 use App\Shared\TransactionLifecycle\TransactionVoidEffectService;
+use App\Shared\Validation\BusinessReferenceValidator;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
@@ -75,7 +76,111 @@ class SalesReturnService
 
     public function find(int $id): SalesReturn
     {
-        return SalesReturn::query()->with('lines.product', 'customer', 'salesInvoice', 'deliveryOrder')->findOrFail($id);
+        $return = SalesReturn::query()->with('lines.product', 'customer', 'salesInvoice', 'deliveryOrder', 'refunds.cashBankAccount')->findOrFail($id);
+
+        $summary = $this->refundSummary($return);
+
+        return $return->setAttribute('refundable_amount', $summary['refundable_amount'])->setAttribute('refunded_amount', $summary['refunded_amount']);
+    }
+
+    /**
+     * Uang yang masih harus dikembalikan ke pelanggan atas retur ini. Faktur yang sudah dibayar lebih besar
+     * dari nilainya setelah retur (`dibayar + potongan + retur - total faktur`) berarti ada kelebihan bayar;
+     * dikurangi pengembalian dana yang sudah dicatat untuk faktur itu, dan dibatasi nilai retur ini sendiri.
+     *
+     * @return array{refundable_amount: float, refunded_amount: float}
+     */
+    public function refundSummary(SalesReturn $return): array
+    {
+        $refunded = round((float) $return->refunds()->where('status', 'posted')->sum('amount'), 2);
+        $invoice = $return->sales_invoice_id ? SalesInvoice::query()->find($return->sales_invoice_id) : null;
+        if ($return->status !== 'posted' || $invoice === null) {
+            return ['refundable_amount' => 0.0, 'refunded_amount' => $refunded];
+        }
+
+        $overpaid = max(0.0, (float) $invoice->paid_amount + (float) $invoice->settlement_discount_amount + (float) $invoice->returned_amount - (float) $invoice->grand_total);
+        $invoiceRefunded = (float) SalesReturnRefund::query()->where('sales_invoice_id', $invoice->id)->where('status', 'posted')->sum('amount');
+        $refundable = max(0.0, min((float) $return->grand_total - $refunded, $overpaid - $invoiceRefunded));
+
+        return ['refundable_amount' => round($refundable, 2), 'refunded_amount' => $refunded];
+    }
+
+    /**
+     * Catat uang yang dikembalikan ke pelanggan untuk retur yang sudah diposting dari faktur yang sudah dibayar.
+     * Jurnal: Piutang di debit (menutup saldo kredit pelanggan), Kas/Bank di kredit.
+     *
+     * @param  array{refund_date: string, amount: numeric-string|float|int, cash_bank_account_id: int, notes?: string|null}  $data
+     */
+    public function refund(SalesReturn $return, array $data): SalesReturn
+    {
+        return DB::connection('tenant')->transaction(function () use ($return, $data): SalesReturn {
+            $return = SalesReturn::query()->lockForUpdate()->findOrFail($return->id);
+            if ($return->status !== 'posted') {
+                throw ApiException::make('RETURN_NOT_POSTED', 'Pengembalian dana hanya bisa dicatat untuk retur yang sudah diposting.', 422);
+            }
+            if (! $return->sales_invoice_id) {
+                throw ApiException::make('RETURN_REFUND_NOT_APPLICABLE', 'Retur dari pengiriman barang tidak bernilai uang, jadi tidak ada yang dikembalikan.', 422);
+            }
+            $invoice = SalesInvoice::query()->findOrFail($return->sales_invoice_id);
+            $refundDate = (string) $data['refund_date'];
+            $this->guardDate($refundDate);
+
+            $cash = app(BusinessReferenceValidator::class)->account((int) $data['cash_bank_account_id'], ['asset']);
+            if (! $cash->isCashBank()) {
+                throw ApiException::make('CASH_BANK_ACCOUNT_NOT_VALID', 'Akun kas/bank tidak valid.', 422);
+            }
+
+            $amount = round((float) $data['amount'], 2);
+            $max = $this->refundSummary($return)['refundable_amount'];
+            if ($amount <= 0 || $amount > $max + 0.004) {
+                throw ApiException::make('RETURN_REFUND_EXCEEDS_REFUNDABLE', 'Jumlah pengembalian dana melebihi sisa yang bisa dikembalikan ('.number_format($max, 2, ',', '.').').', 422, ['amount' => ['Maksimal '.number_format($max, 2, ',', '.').'.']]);
+            }
+
+            $refund = SalesReturnRefund::query()->create([
+                'sales_return_id' => $return->id, 'sales_invoice_id' => $invoice->id, 'customer_id' => $return->customer_id,
+                'refund_date' => $refundDate, 'amount' => $amount, 'cash_bank_account_id' => $cash->id,
+                'status' => 'posted', 'notes' => $data['notes'] ?? null, 'created_by' => auth()->id(),
+            ]);
+
+            $company = $this->tenantContext->company();
+            $journal = JournalEntry::query()->create([
+                'journal_number' => $this->documentNumberService->generate($company, DocumentType::JOURNAL_ENTRY, $refundDate),
+                'journal_date' => $refundDate, 'description' => 'Pengembalian dana retur penjualan '.$return->return_number,
+                'status' => 'posted', 'revision_no' => 1, 'source_type' => 'sales_return_refund', 'source_id' => $refund->id,
+                'source_number' => $return->return_number, 'source_revision' => 1, 'source_module' => 'sales',
+                'is_system_generated' => true, 'created_by' => auth()->id(), 'posted_by' => auth()->id(), 'posted_at' => now(),
+            ]);
+            $journal->lines()->createMany([
+                ['account_id' => $this->accountResolver->resolveInvoiceReceivableAccountId($invoice), 'description' => 'Accounts Receivable', 'debit' => $amount, 'credit' => 0, 'line_order' => 1],
+                ['account_id' => $cash->id, 'description' => 'Cash/Bank', 'debit' => 0, 'credit' => $amount, 'line_order' => 2],
+            ]);
+            $refund->forceFill(['journal_entry_id' => $journal->id])->save();
+            $this->auditSales($this->auditLogService, 'sales_return.refunded', 'sales', $return, 'return_number', ['amount' => $amount, 'refund_id' => $refund->id]);
+
+            return $this->find($return->id);
+        });
+    }
+
+    public function voidRefund(SalesReturn $return, int $refundId, ?string $reason): SalesReturn
+    {
+        $reason = $this->voidEffectService->requireReason($reason);
+
+        return DB::connection('tenant')->transaction(function () use ($return, $refundId, $reason): SalesReturn {
+            $refund = SalesReturnRefund::query()->lockForUpdate()->where('sales_return_id', $return->id)->findOrFail($refundId);
+            if ($refund->status === 'void') {
+                throw ApiException::make('RETURN_REFUND_ALREADY_VOID', 'Pengembalian dana ini sudah dibatalkan.', 422);
+            }
+            $this->guardDate((string) $refund->refund_date->toDateString(), 'void');
+            $reconciled = app(TransactionDependents::class)->reconciledSource('sales_return_refund', (int) $refund->id);
+            if ($reconciled !== []) {
+                throw ApiException::make('TRANSACTION_HAS_DEPENDENCY', 'Batalkan rekonsiliasi bank sebelum membatalkan pengembalian dana ini.', 422, ['dependents' => $reconciled]);
+            }
+            $this->voidEffectService->voidJournalsForSource('sales_return_refund', (int) $refund->id, $reason);
+            $refund->forceFill(['status' => 'void', 'voided_by' => auth()->id(), 'voided_at' => now(), 'void_reason' => $reason])->save();
+            $this->auditSales($this->auditLogService, 'sales_return.refund_voided', 'sales', $return, 'return_number', ['amount' => (float) $refund->amount, 'refund_id' => $refund->id, 'reason' => $reason]);
+
+            return $this->find($return->id);
+        });
     }
 
     public function create(array $data): SalesReturn
@@ -84,8 +189,8 @@ class SalesReturnService
         if (! $company) {
             throw ApiException::make('COMPANY_NOT_FOUND', 'Company context not resolved.', 422);
         }
+        [$data, $lines] = $this->resolveFromSource($data, (array) $data['lines']);
         $this->ensureCustomerExists((int) $data['customer_id']);
-        $lines = $this->normalizeReturnLines((array) $data['lines']);
         $this->validateReturnedQuantities($lines);
         $totals = $this->totals($lines);
 
@@ -100,7 +205,10 @@ class SalesReturnService
 
     private function updateDraft(SalesReturn $return, array $data): SalesReturn
     {
-        $lines = $this->normalizeReturnLines((array) ($data['lines'] ?? $return->lines()->get()->toArray()));
+        [$data, $lines] = $this->resolveFromSource(
+            array_merge(['sales_invoice_id' => $return->sales_invoice_id, 'delivery_order_id' => $return->delivery_order_id], $data),
+            (array) ($data['lines'] ?? $return->lines()->get()->toArray()),
+        );
         $this->validateReturnedQuantities($lines, $return);
 
         return DB::connection('tenant')->transaction(function () use ($return, $data, $lines) {
@@ -112,11 +220,32 @@ class SalesReturnService
         });
     }
 
+    /**
+     * Retur dari faktur: tiap baris membawa sisa jumlah yang belum diretur. Harga, diskon, dan pajak
+     * tidak dikirim dari sini; `create()` mengambilnya dari baris faktur.
+     */
     public function createFromSalesInvoice(SalesInvoice $invoice, array $overrides = []): SalesReturn
     {
+        $this->guardReturnableInvoice($invoice);
         $invoice->loadMissing('lines');
+        $requested = collect((array) ($overrides['lines'] ?? []))->keyBy(fn (array $line) => (string) ($line['sales_invoice_line_id'] ?? $line['source_line_id'] ?? ''));
+        $lines = $invoice->lines->map(function (SalesInvoiceLine $line) use ($requested): ?array {
+            $remaining = max(0, (float) $line->quantity - (float) $line->returned_quantity);
+            if ($remaining <= 0 || ($requested->isNotEmpty() && ! $requested->has((string) $line->id))) {
+                return null;
+            }
+            $quantity = $requested->isEmpty() ? $remaining : (float) ($requested->get((string) $line->id)['quantity'] ?? 0);
+            if ($quantity <= 0 || $quantity > $remaining) {
+                throw ApiException::make('RETURN_QUANTITY_EXCEEDS_INVOICED', 'Return quantity exceeds invoiced quantity.', 422);
+            }
 
-        return $this->create(array_merge(['return_date' => now()->toDateString(), 'customer_id' => $invoice->customer_id, 'sales_invoice_id' => $invoice->id, 'currency_code' => $invoice->currency_code, 'exchange_rate' => $invoice->exchange_rate, 'source_type' => 'sales_invoice', 'source_id' => $invoice->id, 'source_number' => $invoice->invoice_number, 'source_revision' => $invoice->revision_no, 'lines' => $invoice->lines->map(fn ($line) => ['sales_invoice_line_id' => $line->id, 'product_id' => $line->product_id, 'product_code' => $line->product_code, 'description' => $line->description, 'quantity' => $line->quantity, 'unit_id' => $line->unit_id, 'unit_price' => $line->unit_price, 'discount_amount' => $line->discount_amount, 'tax_amount' => $line->tax_amount, 'line_total' => $line->line_total, 'warehouse_id' => $line->warehouse_id, 'department_id' => $line->department_id, 'project_id' => $line->project_id, 'source_line_type' => 'sales_invoice_line', 'source_line_id' => $line->id, 'sort_order' => $line->sort_order])->toArray()], $overrides));
+            return ['sales_invoice_line_id' => $line->id, 'quantity' => $quantity];
+        })->filter()->values()->all();
+        if ($lines === []) {
+            throw ApiException::make('SALES_INVOICE_FULLY_RETURNED', 'Faktur ini tidak punya sisa barang yang bisa diretur.', 422);
+        }
+
+        return $this->create(array_merge(['return_date' => now()->toDateString(), 'customer_id' => $invoice->customer_id, 'sales_invoice_id' => $invoice->id, 'currency_code' => $invoice->currency_code, 'exchange_rate' => $invoice->exchange_rate], $overrides, ['lines' => $lines]));
     }
 
     public function createFromDeliveryOrder(DeliveryOrder $deliveryOrder, array $overrides = []): SalesReturn
@@ -124,10 +253,27 @@ class SalesReturnService
         if (in_array((string) $deliveryOrder->status, ['cancelled', 'void', 'closed'], true)) {
             throw ApiException::make('SOURCE_NOT_CONVERTIBLE', 'Delivery order is not available for conversion.', 422);
         }
+        $this->guardReturnableDelivery($deliveryOrder);
 
         $deliveryOrder->loadMissing('lines');
+        $requested = collect((array) ($overrides['lines'] ?? []))->keyBy(fn (array $line) => (string) ($line['delivery_order_line_id'] ?? $line['source_line_id'] ?? ''));
+        $lines = $deliveryOrder->lines->map(function (DeliveryOrderLine $line) use ($requested): ?array {
+            $remaining = max(0, (float) $line->quantity - (float) $line->returned_quantity);
+            if ($remaining <= 0 || ($requested->isNotEmpty() && ! $requested->has((string) $line->id))) {
+                return null;
+            }
+            $quantity = $requested->isEmpty() ? $remaining : (float) ($requested->get((string) $line->id)['quantity'] ?? 0);
+            if ($quantity <= 0 || $quantity > $remaining) {
+                throw ApiException::make('RETURN_QUANTITY_EXCEEDS_DELIVERED', 'Return quantity exceeds delivered quantity.', 422);
+            }
 
-        return $this->create(array_merge(['return_date' => now()->toDateString(), 'customer_id' => $deliveryOrder->customer_id, 'delivery_order_id' => $deliveryOrder->id, 'source_type' => 'delivery_order', 'source_id' => $deliveryOrder->id, 'source_number' => $deliveryOrder->delivery_number, 'source_revision' => $deliveryOrder->revision_no, 'lines' => $deliveryOrder->lines->map(fn ($line) => ['delivery_order_line_id' => $line->id, 'product_id' => $line->product_id, 'product_code' => $line->product_code, 'description' => $line->description, 'quantity' => $line->quantity, 'unit_id' => $line->unit_id, 'unit_price' => 0, 'line_total' => 0, 'warehouse_id' => $line->warehouse_id, 'department_id' => $line->department_id, 'project_id' => $line->project_id, 'source_line_type' => 'delivery_order_line', 'source_line_id' => $line->id, 'sort_order' => $line->sort_order])->toArray()], $overrides));
+            return ['delivery_order_line_id' => $line->id, 'quantity' => $quantity];
+        })->filter()->values()->all();
+        if ($lines === []) {
+            throw ApiException::make('DELIVERY_ORDER_FULLY_RETURNED', 'Pengiriman ini tidak punya sisa barang yang bisa diretur.', 422);
+        }
+
+        return $this->create(array_merge(['return_date' => now()->toDateString(), 'customer_id' => $deliveryOrder->customer_id, 'delivery_order_id' => $deliveryOrder->id], $overrides, ['lines' => $lines]));
     }
 
     /**
@@ -210,7 +356,10 @@ class SalesReturnService
      */
     public function dependents(SalesReturn $return): array
     {
-        return [];
+        return app(TransactionDependents::class)->documents(
+            'pengembalian dana',
+            $return->refunds()->where('status', 'posted')->get()->map(fn (SalesReturnRefund $refund): string => number_format((float) $refund->amount, 2, ',', '.').' tgl '.$refund->refund_date->toDateString()),
+        );
     }
 
     private function reopenToDraft(SalesReturn $return, string $reason): void
@@ -265,6 +414,8 @@ class SalesReturnService
 
         return DB::connection('tenant')->transaction(function () use ($return) {
             $return->load('lines');
+            // Dua draft retur dari faktur yang sama bisa sama-sama lolos saat dibuat; cek lagi sebelum efeknya berlaku.
+            $this->validateReturnedQuantities($return->lines->toArray());
             $journal = $this->journal($return);
             $return->journal_entry_id = $journal->id;
             $return->status = 'posted';
@@ -285,6 +436,10 @@ class SalesReturnService
         }
         $reason = $this->voidEffectService->requireReason($reason);
         $this->guardDate((string) $return->return_date, 'void');
+        $refunds = $this->dependents($return);
+        if ($refunds !== []) {
+            throw ApiException::make('TRANSACTION_HAS_DEPENDENCY', 'Batalkan pengembalian dana retur ini lebih dulu.', 422, ['dependents' => $refunds]);
+        }
 
         return DB::connection('tenant')->transaction(function () use ($return, $reason) {
             [$journalIds, $movementIds] = $this->reversePostingEffects($return, $reason);
@@ -299,25 +454,122 @@ class SalesReturnService
         });
     }
 
-    private function normalizeReturnLines(array $lines): array
+    /**
+     * Retur selalu berasal dari satu faktur penjualan atau satu pengiriman barang. Header (pelanggan,
+     * dokumen sumber) dan setiap baris (produk, satuan, gudang, harga, diskon, pajak) diambil dari dokumen
+     * sumber; yang boleh ditentukan pengguna hanya jumlah yang diretur. Harga dari klien diabaikan supaya
+     * nilai retur tidak bisa berbeda dari faktur.
+     *
+     * @param  array<string,mixed>  $data
+     * @param  array<int,array<string,mixed>>  $lines
+     * @return array{0: array<string,mixed>, 1: array<int,array<string,mixed>>}
+     */
+    private function resolveFromSource(array $data, array $lines): array
     {
-        return array_values(array_map(fn (array $line, int $i): array => ['sales_invoice_line_id' => $line['sales_invoice_line_id'] ?? null, 'delivery_order_line_id' => $line['delivery_order_line_id'] ?? null, 'product_id' => $line['product_id'] ?? null, 'product_code' => $line['product_code'] ?? null, 'description' => $line['description'], 'quantity' => (float) $line['quantity'], 'unit_id' => $line['unit_id'] ?? (! empty($line['product_id']) ? Product::query()->whereKey((int) $line['product_id'])->value('unit_id') : null), 'unit_price' => (float) ($line['unit_price'] ?? 0), 'discount_amount' => (float) ($line['discount_amount'] ?? 0), 'tax_amount' => (float) ($line['tax_amount'] ?? 0), 'line_total' => (float) ($line['line_total'] ?? ((float) ($line['quantity'] ?? 0) * (float) ($line['unit_price'] ?? 0) - (float) ($line['discount_amount'] ?? 0) + (float) ($line['tax_amount'] ?? 0))), 'warehouse_id' => ($line['warehouse_id'] ?? null) ?: ((! empty($line['product_id']) && Product::query()->whereKey((int) $line['product_id'])->value('is_stock_item')) ? Warehouse::query()->where('is_default', true)->where('is_active', true)->value('id') : null), 'department_id' => $line['department_id'] ?? null, 'project_id' => $line['project_id'] ?? null, 'source_line_type' => $line['source_line_type'] ?? null, 'source_line_id' => $line['source_line_id'] ?? null, 'sort_order' => $line['sort_order'] ?? $i, 'metadata' => $line['metadata'] ?? null], $lines, array_keys($lines)));
+        $invoice = null;
+        $delivery = null;
+        $resolved = [];
+
+        foreach (array_values($lines) as $i => $line) {
+            $errorKey = 'lines.'.$i.'.quantity';
+            $quantity = (float) ($line['quantity'] ?? 0);
+            if ($quantity <= 0) {
+                throw ApiException::make('RETURN_QUANTITY_REQUIRED', 'Jumlah retur harus lebih dari 0.', 422, [$errorKey => ['Jumlah retur harus lebih dari 0.']]);
+            }
+            $invoiceLineId = (int) ($line['sales_invoice_line_id'] ?? 0);
+            $deliveryLineId = (int) ($line['delivery_order_line_id'] ?? 0);
+            if ($invoiceLineId === 0 && $deliveryLineId === 0) {
+                throw ApiException::make('RETURN_SOURCE_REQUIRED', 'Retur harus dibuat dari faktur penjualan atau pengiriman barang. Pilih dokumen sumbernya.', 422, ['lines.'.$i => ['Baris retur harus berasal dari dokumen sumber.']]);
+            }
+
+            if ($invoiceLineId !== 0) {
+                $source = SalesInvoiceLine::query()->find($invoiceLineId);
+                if (! $source || $delivery !== null || ($invoice !== null && $invoice->id !== $source->sales_invoice_id)) {
+                    throw ApiException::make('RETURN_SOURCE_MISMATCH', 'Semua baris retur harus berasal dari satu dokumen sumber yang sama.', 422, ['lines.'.$i => ['Baris bukan dari dokumen sumber yang sama.']]);
+                }
+                $invoice ??= SalesInvoice::query()->findOrFail($source->sales_invoice_id);
+                $factor = (float) $source->quantity > 0 ? $quantity / (float) $source->quantity : 0.0;
+                $amounts = [
+                    'unit_price' => (float) $source->unit_price,
+                    'discount_amount' => round((float) $source->discount_amount * $factor, 2),
+                    'tax_amount' => round((float) $source->tax_amount * $factor, 2),
+                    'line_total' => round((float) $source->line_total * $factor, 2),
+                ];
+                $link = ['sales_invoice_line_id' => $source->id, 'delivery_order_line_id' => null, 'source_line_type' => 'sales_invoice_line'];
+            } else {
+                $source = DeliveryOrderLine::query()->find($deliveryLineId);
+                if (! $source || $invoice !== null || ($delivery !== null && $delivery->id !== $source->delivery_order_id)) {
+                    throw ApiException::make('RETURN_SOURCE_MISMATCH', 'Semua baris retur harus berasal dari satu dokumen sumber yang sama.', 422, ['lines.'.$i => ['Baris bukan dari dokumen sumber yang sama.']]);
+                }
+                $delivery ??= DeliveryOrder::query()->findOrFail($source->delivery_order_id);
+                // Pengiriman tidak membawa harga: retur dari pengiriman bernilai 0.
+                $amounts = ['unit_price' => 0.0, 'discount_amount' => 0.0, 'tax_amount' => 0.0, 'line_total' => 0.0];
+                $link = ['sales_invoice_line_id' => null, 'delivery_order_line_id' => $source->id, 'source_line_type' => 'delivery_order_line'];
+            }
+
+            $resolved[] = array_merge($amounts, $link, [
+                'product_id' => $source->product_id,
+                'product_code' => $source->product_code,
+                'description' => $source->description,
+                'quantity' => $quantity,
+                'unit_id' => $source->unit_id,
+                'warehouse_id' => $source->warehouse_id,
+                'department_id' => $source->department_id,
+                'project_id' => $source->project_id,
+                'source_line_id' => $source->id,
+                'sort_order' => $line['sort_order'] ?? $source->sort_order ?? $i,
+                'metadata' => $line['metadata'] ?? null,
+            ]);
+        }
+
+        if ($resolved === []) {
+            throw ApiException::make('RETURN_SOURCE_REQUIRED', 'Retur harus dibuat dari faktur penjualan atau pengiriman barang. Pilih dokumen sumbernya.', 422);
+        }
+
+        if ($invoice !== null) {
+            $this->guardReturnableInvoice($invoice);
+            $data = array_merge($data, ['sales_invoice_id' => $invoice->id, 'delivery_order_id' => null, 'customer_id' => $invoice->customer_id,
+                'currency_code' => $invoice->currency_code, 'exchange_rate' => $invoice->exchange_rate,
+                'source_type' => 'sales_invoice', 'source_id' => $invoice->id, 'source_number' => $invoice->invoice_number, 'source_revision' => $invoice->revision_no]);
+        } else {
+            $this->guardReturnableDelivery($delivery);
+            $data = array_merge($data, ['sales_invoice_id' => null, 'delivery_order_id' => $delivery->id, 'customer_id' => $delivery->customer_id,
+                'source_type' => 'delivery_order', 'source_id' => $delivery->id, 'source_number' => $delivery->delivery_number, 'source_revision' => $delivery->revision_no]);
+        }
+
+        return [$data, $resolved];
+    }
+
+    private function guardReturnableInvoice(SalesInvoice $invoice): void
+    {
+        if (in_array((string) $invoice->status, ['draft', 'approved', 'void', 'cancelled'], true)) {
+            throw ApiException::make('RETURN_SOURCE_NOT_POSTED', 'Retur hanya bisa dibuat dari faktur penjualan yang sudah diposting.', 422);
+        }
+    }
+
+    private function guardReturnableDelivery(DeliveryOrder $delivery): void
+    {
+        if (! in_array((string) $delivery->status, ['shipped', 'delivered', 'partially_invoiced', 'invoiced'], true)) {
+            throw ApiException::make('RETURN_SOURCE_NOT_POSTED', 'Retur hanya bisa dibuat dari pengiriman barang yang sudah dikirim.', 422);
+        }
     }
 
     private function validateReturnedQuantities(array $lines, ?SalesReturn $current = null): void
     {
-        foreach ($lines as $line) {
+        foreach ($lines as $i => $line) {
             if ($line['sales_invoice_line_id']) {
                 $invoiceLine = SalesInvoiceLine::query()->findOrFail((int) $line['sales_invoice_line_id']);
                 $currentQty = $current ? (float) $current->lines()->where('sales_invoice_line_id', $invoiceLine->id)->sum('quantity') : 0.0;
-                if ((float) $line['quantity'] > (float) $invoiceLine->quantity - (float) $invoiceLine->returned_quantity + $currentQty) {
-                    throw ApiException::make('RETURN_QUANTITY_EXCEEDS_INVOICED', 'Return quantity exceeds invoiced quantity.', 422);
+                $remaining = max(0, (float) $invoiceLine->quantity - (float) $invoiceLine->returned_quantity + $currentQty);
+                if ((float) $line['quantity'] > $remaining) {
+                    throw ApiException::make('RETURN_QUANTITY_EXCEEDS_INVOICED', 'Return quantity exceeds invoiced quantity.', 422, ['lines.'.$i.'.quantity' => ['Jumlah retur melebihi sisa yang bisa diretur (sisa '.rtrim(rtrim(number_format($remaining, 4, '.', ''), '0'), '.').').']]);
                 }
             } if ($line['delivery_order_line_id']) {
                 $deliveryLine = DeliveryOrderLine::query()->findOrFail((int) $line['delivery_order_line_id']);
                 $currentQty = $current ? (float) $current->lines()->where('delivery_order_line_id', $deliveryLine->id)->sum('quantity') : 0.0;
-                if ((float) $line['quantity'] > (float) $deliveryLine->quantity - (float) $deliveryLine->returned_quantity + $currentQty) {
-                    throw ApiException::make('RETURN_QUANTITY_EXCEEDS_DELIVERED', 'Return quantity exceeds delivered quantity.', 422);
+                $remaining = max(0, (float) $deliveryLine->quantity - (float) $deliveryLine->returned_quantity + $currentQty);
+                if ((float) $line['quantity'] > $remaining) {
+                    throw ApiException::make('RETURN_QUANTITY_EXCEEDS_DELIVERED', 'Return quantity exceeds delivered quantity.', 422, ['lines.'.$i.'.quantity' => ['Jumlah retur melebihi sisa yang bisa diretur (sisa '.rtrim(rtrim(number_format($remaining, 4, '.', ''), '0'), '.').').']]);
                 }
             }
         }

@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Modules\Sales\Models\DeliveryOrder;
 use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\Sales\Models\SalesReturn;
+use App\Modules\Sales\Requests\RefundSalesReturnRequest;
 use App\Modules\Sales\Requests\SalesActionRequest;
 use App\Modules\Sales\Requests\StoreSalesReturnRequest;
 use App\Modules\Sales\Requests\UpdateSalesReturnRequest;
@@ -78,5 +79,15 @@ class SalesReturnController extends Controller
     public function void(SalesActionRequest $request, int $id): JsonResponse
     {
         return $this->successResponse($this->service->void(SalesReturn::query()->findOrFail($id), $request->validated('reason')), 'Sales return voided successfully');
+    }
+
+    public function refund(RefundSalesReturnRequest $request, int $id): JsonResponse
+    {
+        return $this->successResponse($this->service->refund(SalesReturn::query()->findOrFail($id), $request->validated()), 'Sales return refund recorded successfully', 201);
+    }
+
+    public function voidRefund(SalesActionRequest $request, int $id, int $refundId): JsonResponse
+    {
+        return $this->successResponse($this->service->voidRefund(SalesReturn::query()->findOrFail($id), $refundId, $request->validated('reason')), 'Sales return refund voided successfully');
     }
 }

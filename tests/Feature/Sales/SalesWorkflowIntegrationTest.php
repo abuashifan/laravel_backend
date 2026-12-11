@@ -118,11 +118,11 @@ class SalesWorkflowIntegrationTest extends SalesTestCase
         $this->patchJson('/api/sales/invoices/'.$invoice['id'].'/post', [], $ctx['headers'])->assertStatus(200);
         $receipt = $this->postJson('/api/sales/receipts', ['receipt_date' => '2026-05-20', 'customer_id' => $customerId, 'sales_invoice_id' => $invoice['id'], 'cash_bank_account_id' => $cash, 'amount' => 50], $ctx['headers'])->assertStatus(201)->json('data');
         $this->patchJson('/api/sales/receipts/'.$receipt['id'].'/post', [], $ctx['headers'])->assertStatus(200);
-        $return = $this->postJson('/api/sales/returns', ['return_date' => '2026-05-20', 'customer_id' => $customerId, 'sales_invoice_id' => $invoice['id'], 'lines' => [['sales_invoice_line_id' => SalesInvoice::query()->with('lines')->find($invoice['id'])->lines[0]->id, 'description' => 'Return', 'quantity' => 0.5, 'unit_price' => 100, 'line_total' => 50]]], $ctx['headers'])->assertStatus(201)->json('data');
+        $return = $this->postJson('/api/sales/returns', ['return_date' => '2026-05-20', 'customer_id' => $customerId, 'sales_invoice_id' => $invoice['id'], 'lines' => [['sales_invoice_line_id' => SalesInvoice::query()->with('lines')->find($invoice['id'])->lines[0]->id, 'quantity' => 0.5]]], $ctx['headers'])->assertStatus(201)->json('data');
         $this->patchJson('/api/sales/returns/'.$return['id'].'/post', [], $ctx['headers'])->assertStatus(200);
 
         $this->assertSame(0.0, (float) $deposit->refresh()->remaining_amount);
-        $this->getJson('/api/sales/ar/customers/'.$customerId.'/ledger', $ctx['headers'])->assertStatus(200)->assertJsonPath('data.movements.3.balance', 72);
+        $this->getJson('/api/sales/ar/customers/'.$customerId.'/ledger', $ctx['headers'])->assertStatus(200)->assertJsonPath('data.movements.3.balance', 66.5);
         $this->getJson('/api/sales/ar/reconciliation', $ctx['headers'])->assertStatus(200)->assertJsonPath('data.is_reconciled', true);
     }
 

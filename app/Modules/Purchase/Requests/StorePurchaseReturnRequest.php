@@ -16,7 +16,7 @@ class StorePurchaseReturnRequest extends FormRequest
     {
         return [
             'return_date' => ['required', 'date'],
-            'vendor_id' => ['required', 'exists:tenant.contacts,id'],
+            'vendor_id' => ['nullable', 'exists:tenant.contacts,id'],
             'vendor_bill_id' => ['nullable', 'integer'],
             'goods_receipt_id' => ['nullable', 'integer'],
             'currency_code' => ['nullable', 'string', 'size:3'],
@@ -34,7 +34,7 @@ class StorePurchaseReturnRequest extends FormRequest
             'lines.*.goods_receipt_line_id' => ['nullable', 'integer'],
             'lines.*.product_id' => ['nullable', 'integer'],
             'lines.*.product_code' => ['nullable', 'string'],
-            'lines.*.description' => ['required', 'string'],
+            'lines.*.description' => ['nullable', 'string'],
             'lines.*.quantity' => ['required', 'numeric', 'gt:0'],
             'lines.*.unit_id' => ['nullable', 'integer'],
             'lines.*.unit_price' => ['nullable', 'numeric', 'min:0'],

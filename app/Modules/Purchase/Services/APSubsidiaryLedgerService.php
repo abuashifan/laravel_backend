@@ -3,6 +3,7 @@
 namespace App\Modules\Purchase\Services;
 
 use App\Modules\Purchase\Models\PurchaseReturn;
+use App\Modules\Purchase\Models\PurchaseReturnRefund;
 use App\Modules\Purchase\Models\VendorBill;
 use App\Modules\Purchase\Models\VendorDeposit;
 use App\Modules\Purchase\Models\VendorDepositAllocation;
@@ -81,6 +82,7 @@ class APSubsidiaryLedgerService
                     'payment_count' => $payments->count(),
                     'paid_amount' => round((float) $payments->sum('debit'), 2),
                     'returned_amount' => round((float) $inPeriod->where('document_type', 'purchase_return')->sum('debit'), 2),
+                    'refunded_amount' => round((float) $inPeriod->where('document_type', 'purchase_return_refund')->sum('credit'), 2),
                     'closing_balance' => $movements === [] ? $opening : end($movements)['balance'],
                     'last_payment_date' => $payments->max('date'),
                     'movements' => $movements,
@@ -104,6 +106,7 @@ class APSubsidiaryLedgerService
                 'payment_count' => (int) $groups->sum('payment_count'),
                 'paid_amount' => $sum('paid_amount'),
                 'returned_amount' => $sum('returned_amount'),
+                'refunded_amount' => $sum('refunded_amount'),
                 'closing_balance' => $sum('closing_balance'),
             ],
             'bills' => $groups->all(),
@@ -219,7 +222,8 @@ class APSubsidiaryLedgerService
             ->merge($this->billMovements($filters))
             ->merge($this->paymentMovements($filters))
             ->merge($this->depositAllocationMovements($filters))
-            ->merge($this->returnMovements($filters));
+            ->merge($this->returnMovements($filters))
+            ->merge($this->returnRefundMovements($filters));
 
         return $movements
             ->sortBy(fn (array $row): string => $row['date'].'-'.$this->movementSortOrder($row['document_type']).'-'.str_pad((string) $row['document_id'], 12, '0', STR_PAD_LEFT))
@@ -392,6 +396,39 @@ class APSubsidiaryLedgerService
             ->all();
     }
 
+    /**
+     * Uang yang diterima kembali dari pemasok atas retur dari tagihan yang sudah dibayar: menutup saldo debit
+     * pemasok yang timbul karena nilai retur melebihi sisa tagihan.
+     */
+    private function returnRefundMovements(array $filters): array
+    {
+        return PurchaseReturnRefund::query()
+            ->with('vendor', 'purchaseReturn', 'vendorBill.apAccount')
+            ->where('status', 'posted')
+            ->when($filters['vendor_id'] ?? null, fn ($query, $vendorId) => $query->where('vendor_id', $vendorId))
+            ->when($filters['bill_id'] ?? null, fn ($query, $billId) => $query->where('vendor_bill_id', $billId))
+            ->when($filters['start_date'] ?? null, fn ($query, $date) => $query->where('refund_date', '>=', $date))
+            ->when($this->endBefore($filters), fn ($query, $date) => $query->where('refund_date', '<', $date))
+            ->get()
+            ->map(fn (PurchaseReturnRefund $refund): array => $this->movement(
+                optional($refund->refund_date)->toDateString(),
+                $refund->vendor_id,
+                $refund->vendor?->name,
+                'purchase_return_refund',
+                $refund->id,
+                $refund->purchaseReturn?->return_number,
+                'Pengembalian dana retur '.$refund->purchaseReturn?->return_number,
+                0.0,
+                (float) $refund->amount,
+                'purchase_return_refund',
+                $refund->id,
+                $refund->vendorBill?->ap_account_id,
+                $refund->vendorBill?->apAccount?->account_code,
+                $refund->vendorBill?->apAccount?->account_name,
+            ) + ['bill_id' => $refund->vendor_bill_id])
+            ->all();
+    }
+
     private function billBaseQuery(array $filters)
     {
         return VendorBill::query()
@@ -472,6 +509,7 @@ class APSubsidiaryLedgerService
             'vendor_deposit_allocation' => 20,
             'vendor_payment' => 30,
             'purchase_return' => 40,
+            'purchase_return_refund' => 50,
             default => 99,
         };
     }

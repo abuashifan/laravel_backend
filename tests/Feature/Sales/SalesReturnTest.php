@@ -7,9 +7,6 @@ use App\Modules\Inventory\Models\StockMovement;
 use App\Modules\Journal\Models\JournalEntry;
 use App\Modules\MasterData\Models\AccountMapping;
 use App\Modules\MasterData\Models\ChartOfAccount;
-use App\Modules\MasterData\Models\Product;
-use App\Modules\MasterData\Models\Unit;
-use App\Modules\MasterData\Models\Warehouse;
 use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\Sales\Models\SalesReturn;
 use App\Modules\Sales\Models\SalesReturnLine;
@@ -35,6 +32,12 @@ class SalesReturnTest extends SalesTestCase
         $order = $this->postJson('/api/sales/orders', ['customer_id' => $this->createCustomer(), 'order_date' => '2026-05-20', 'lines' => [['description' => 'Goods', 'quantity' => 1, 'unit_price' => 100]]], $ctx['headers'])->assertStatus(201)->json('data');
         $delivery = $this->postJson('/api/sales/delivery-orders/from-sales-order/'.$order['id'], [], $ctx['headers'])->assertStatus(201)->json('data');
 
+        // Pengiriman yang belum dikirim belum bisa diretur.
+        $this->postJson('/api/sales/returns/from-delivery-order/'.$delivery['id'], [], $ctx['headers'])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 'RETURN_SOURCE_NOT_POSTED');
+
+        $this->patchJson('/api/sales/delivery-orders/'.$delivery['id'].'/deliver', [], $ctx['headers'])->assertOk();
         $this->postJson('/api/sales/returns/from-delivery-order/'.$delivery['id'], [], $ctx['headers'])
             ->assertStatus(201)
             ->assertJsonPath('data.delivery_order_id', $delivery['id']);
@@ -65,39 +68,69 @@ class SalesReturnTest extends SalesTestCase
      * tersimpan tanpa produk -- barisnya ada, product_id NULL. Retur yang
      * dibuat dari faktur tidak terkena karena melewati FormRequest.
      */
-    public function test_direct_return_keeps_product_and_warehouse_on_lines(): void
+    public function test_return_lines_take_product_unit_and_price_from_the_invoice_not_the_client(): void
     {
         $ctx = $this->setUpTenant();
         $this->seedMappings();
+        $invoice = $this->postedInvoice($ctx, 4);
+        $source = $invoice['lines'][0];
 
-        $unit = Unit::query()->create(['code' => 'PCS', 'name' => 'Pieces', 'precision' => 0, 'is_active' => true]);
-        $product = Product::query()->create([
-            'product_code' => 'PRD-RET-1',
-            'product_name' => 'Barang Retur',
-            'product_type' => 'service',
-            'unit_id' => $unit->id,
-            'is_stock_item' => false,
-            'is_active' => true,
-        ]);
-        $warehouse = Warehouse::query()->create(['code' => 'WH-RET', 'name' => 'Gudang Retur', 'is_active' => true]);
-
+        // Klien mencoba mengirim harga dan deskripsi lain: semuanya diabaikan.
         $return = $this->postJson('/api/sales/returns', [
             'return_date' => '2026-05-20',
-            'customer_id' => $this->createCustomer(),
+            'sales_invoice_id' => $invoice['id'],
             'lines' => [[
-                'product_id' => $product->id,
-                'unit_id' => $unit->id,
-                'warehouse_id' => $warehouse->id,
-                'description' => 'Barang Retur',
-                'quantity' => 2,
-                'unit_price' => 100,
+                'sales_invoice_line_id' => $source['id'],
+                'description' => 'Barang lain',
+                'quantity' => 1,
+                'unit_price' => 1,
+                'discount_amount' => 0,
+                'tax_amount' => 0,
+                'line_total' => 1,
             ]],
         ], $ctx['headers'])->assertStatus(201)->json('data');
 
         $line = SalesReturnLine::query()->where('sales_return_id', $return['id'])->firstOrFail();
-        $this->assertSame($product->id, (int) $line->product_id);
-        $this->assertSame($unit->id, (int) $line->unit_id);
-        $this->assertSame($warehouse->id, (int) $line->warehouse_id);
+        $this->assertEquals((float) $source['unit_price'], (float) $line->unit_price);
+        $this->assertSame($source['description'], $line->description);
+        $this->assertSame((int) $invoice['customer_id'], (int) $return['customer_id']);
+        $this->assertSame((int) $invoice['id'], (int) $return['sales_invoice_id']);
+        // Satu dari empat barang: nilai retur seperempat dari nilai baris faktur.
+        $this->assertEqualsWithDelta((float) $source['line_total'] / (float) $source['quantity'], (float) $return['grand_total'], 0.01);
+    }
+
+    public function test_return_without_a_source_document_is_rejected(): void
+    {
+        $ctx = $this->setUpTenant();
+        $this->seedMappings();
+
+        $this->postJson('/api/sales/returns', [
+            'return_date' => '2026-05-20',
+            'customer_id' => $this->createCustomer(),
+            'lines' => [['description' => 'Retur manual', 'quantity' => 1, 'unit_price' => 20000]],
+        ], $ctx['headers'])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 'RETURN_SOURCE_REQUIRED');
+        $this->assertDatabaseCount('sales_returns', 0, 'tenant');
+    }
+
+    public function test_return_from_draft_invoice_is_rejected_and_remaining_quantity_is_offered(): void
+    {
+        $ctx = $this->setUpTenant();
+        $this->seedMappings();
+        $draft = $this->postJson('/api/sales/invoices', ['customer_id' => $this->createCustomer(), 'invoice_date' => '2026-05-20', 'lines' => [['description' => 'Service', 'quantity' => 1, 'unit_price' => 100]]], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->assertSame('draft', $draft['status']);
+        $this->postJson('/api/sales/returns/from-invoice/'.$draft['id'], [], $ctx['headers'])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 'RETURN_SOURCE_NOT_POSTED');
+
+        $invoice = $this->postedInvoice($ctx, 4);
+        $first = $this->postJson('/api/sales/returns/from-invoice/'.$invoice['id'], ['lines' => [['sales_invoice_line_id' => $invoice['lines'][0]['id'], 'quantity' => 1]]], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/sales/returns/'.$first['id'].'/post', [], $ctx['headers'])->assertOk();
+
+        // Retur berikutnya otomatis hanya membawa sisa, bukan seluruh jumlah faktur.
+        $second = $this->postJson('/api/sales/returns/from-invoice/'.$invoice['id'], [], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->assertEquals((float) $invoice['lines'][0]['quantity'] - 1, (float) $second['lines'][0]['quantity']);
     }
 
     public function test_post_return_creates_contra_revenue_ar_journal_and_updates_invoice(): void
@@ -151,32 +184,26 @@ class SalesReturnTest extends SalesTestCase
         $this->assertSame(0, SalesReturn::query()->count());
     }
 
-    private function postedInvoice(array $ctx): array
+    private function postedInvoice(array $ctx, float $quantity = 1): array
     {
-        $invoice = $this->postJson('/api/sales/invoices', ['customer_id' => $this->createCustomer(), 'invoice_date' => '2026-05-20', 'lines' => [['description' => 'Service', 'quantity' => 1, 'unit_price' => 100]]], $ctx['headers'])->assertStatus(201)->json('data');
+        $invoice = $this->postJson('/api/sales/invoices', ['customer_id' => $this->createCustomer(), 'invoice_date' => '2026-05-20', 'lines' => [['description' => 'Service', 'quantity' => $quantity, 'unit_price' => 100]]], $ctx['headers'])->assertStatus(201)->json('data');
         $this->patchJson('/api/sales/invoices/'.$invoice['id'].'/post', [], $ctx['headers'])->assertStatus(200);
 
         return SalesInvoice::query()->with('lines')->find($invoice['id'])->toArray();
     }
 
-    public function test_return_without_invoice_posts_balanced_journal_crediting_receivable(): void
+    public function test_partial_return_from_invoice_posts_balanced_journal_crediting_receivable(): void
     {
         $ctx = $this->setUpTenant();
         $this->seedMappings();
+        $invoice = $this->postedInvoice($ctx);
 
-        $return = $this->postJson('/api/sales/returns', [
-            'return_date' => '2026-05-20',
-            'customer_id' => $this->createCustomer(),
-            'lines' => [['description' => 'Retur manual', 'quantity' => 1, 'unit_price' => 20000]],
-        ], $ctx['headers'])->assertStatus(201)->json('data');
-
+        $return = $this->postJson('/api/sales/returns/from-invoice/'.$invoice['id'], ['lines' => [['sales_invoice_line_id' => $invoice['lines'][0]['id'], 'quantity' => 1]]], $ctx['headers'])->assertStatus(201)->json('data');
         $this->patchJson('/api/sales/returns/'.$return['id'].'/post', [], $ctx['headers'])->assertOk();
 
-        // Dulu baris kredit dilewati bila tidak ada invoice -> jurnal posted tidak seimbang.
         $journal = JournalEntry::query()->where('source_type', 'sales_return')->where('source_id', $return['id'])->firstOrFail();
-        $this->assertEquals(20000, (float) $journal->lines()->sum('debit'));
-        $this->assertEquals(20000, (float) $journal->lines()->sum('credit'));
-        $this->assertTrue($journal->lines()->where('credit', '>', 0)->where('account_id', AccountMapping::query()->where('mapping_key', 'sales.accounts_receivable')->value('account_id'))->exists());
+        $this->assertEquals((float) $journal->lines()->sum('debit'), (float) $journal->lines()->sum('credit'));
+        $this->assertEquals((float) $return['grand_total'], (float) $journal->lines()->where('credit', '>', 0)->where('account_id', AccountMapping::query()->where('mapping_key', 'sales.accounts_receivable')->value('account_id'))->sum('credit'));
     }
 
     private function seedMappings(): void

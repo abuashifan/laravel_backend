@@ -26,8 +26,15 @@ class PurchaseReturnTest extends PurchaseTestCase
     {
         $ctx = $this->setUpTenant();
         $order = $this->postJson('/api/purchase/orders', $this->purchaseOrderPayload(['is_taxable' => false]), $ctx['headers'])->assertStatus(201)->json('data');
+        $this->seedPurchaseMappings(interim: true);
         $receipt = $this->postJson('/api/purchase/goods-receipts/from-purchase-order/'.$order['id'], [], $ctx['headers'])->assertStatus(201)->json('data');
 
+        // Penerimaan yang belum diterima belum bisa diretur.
+        $this->postJson('/api/purchase/returns/from-goods-receipt/'.$receipt['id'], [], $ctx['headers'])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 'RETURN_SOURCE_NOT_POSTED');
+
+        $this->patchJson('/api/purchase/goods-receipts/'.$receipt['id'].'/receive', [], $ctx['headers'])->assertOk();
         $this->postJson('/api/purchase/returns/from-goods-receipt/'.$receipt['id'], [], $ctx['headers'])
             ->assertStatus(201)
             ->assertJsonPath('data.goods_receipt_id', $receipt['id']);
@@ -78,17 +85,18 @@ class PurchaseReturnTest extends PurchaseTestCase
         $this->assertSame(111.0, (float) $freshBill->balance_due);
         $this->assertSame(1.0, (float) VendorBillLine::query()->findOrFail($bill['lines'][0]['id'])->returned_quantity);
         $this->assertSame(1, DB::connection('tenant')->table('journal_entries')->where('source_type', 'purchase_return')->count());
-        // Retur dari vendor bill hanya menyesuaikan AP; tidak membuat pergerakan stok sendiri
-        // (satu-satunya pergerakan berasal dari purchase_in bill stok).
-        $this->assertSame(0, StockMovement::query()->where('source_type', 'purchase_return')->count());
+        // Baris retur membawa produk dari tagihan, jadi barang yang diretur juga keluar dari stok.
+        $this->assertSame(1, StockMovement::query()->where('source_type', 'purchase_return')->count());
     }
 
-    public function test_post_goods_receipt_return_updates_returned_quantity_without_stock_movement(): void
+    public function test_post_goods_receipt_return_updates_returned_quantity_and_takes_stock_out(): void
     {
         $ctx = $this->setUpTenant();
-        $this->seedPurchaseMappings();
+        $this->seedPurchaseMappings(interim: true);
         $order = $this->postJson('/api/purchase/orders', $this->purchaseOrderPayload(['is_taxable' => false]), $ctx['headers'])->assertStatus(201)->json('data');
         $receipt = $this->postJson('/api/purchase/goods-receipts/from-purchase-order/'.$order['id'], [], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/purchase/goods-receipts/'.$receipt['id'].'/receive', [], $ctx['headers'])->assertOk();
+        $stockMovementsBefore = StockMovement::query()->where('source_type', 'purchase_return')->count();
         $return = $this->postJson('/api/purchase/returns/from-goods-receipt/'.$receipt['id'], [
             'lines' => [[
                 'goods_receipt_line_id' => $receipt['lines'][0]['id'],
@@ -100,7 +108,8 @@ class PurchaseReturnTest extends PurchaseTestCase
         $this->patchJson('/api/purchase/returns/'.$return['id'].'/post', [], $ctx['headers'])->assertStatus(200);
 
         $this->assertSame(1.0, (float) GoodsReceiptLine::query()->findOrFail($receipt['lines'][0]['id'])->returned_quantity);
-        $this->assertSame(0, StockMovement::query()->count());
+        // Barang yang diretur ke supplier keluar dari stok.
+        $this->assertSame($stockMovementsBefore + 1, StockMovement::query()->where('source_type', 'purchase_return')->count());
     }
 
     public function test_void_return(): void
@@ -113,6 +122,82 @@ class PurchaseReturnTest extends PurchaseTestCase
         $this->patchJson('/api/purchase/returns/'.$return['id'].'/void', ['reason' => 'Wrong return'], $ctx['headers'])
             ->assertStatus(200)
             ->assertJsonPath('data.status', 'void');
+    }
+
+    public function test_return_lines_take_product_unit_and_price_from_the_bill_not_the_client(): void
+    {
+        $ctx = $this->setUpTenant();
+        $this->seedPurchaseMappings();
+        $bill = $this->postedBill($ctx);
+        $source = $bill['lines'][0];
+
+        // Klien mencoba mengirim harga dan deskripsi lain: semuanya diabaikan.
+        $return = $this->postJson('/api/purchase/returns', [
+            'return_date' => '2026-05-20',
+            'vendor_bill_id' => $bill['id'],
+            'lines' => [[
+                'vendor_bill_line_id' => $source['id'],
+                'description' => 'Barang lain',
+                'quantity' => 1,
+                'unit_price' => 1,
+                'tax_amount' => 0,
+                'line_total' => 1,
+            ]],
+        ], $ctx['headers'])->assertStatus(201)->json('data');
+
+        $this->assertSame($bill['vendor_id'], $return['vendor_id']);
+        $this->assertSame($bill['id'], $return['vendor_bill_id']);
+        $this->assertEquals((float) $source['unit_price'], (float) $return['lines'][0]['unit_price']);
+        $this->assertSame($source['description'], $return['lines'][0]['description']);
+        $this->assertEqualsWithDelta((float) $source['line_total'] / (float) $source['quantity'], (float) $return['grand_total'], 0.01);
+    }
+
+    public function test_return_without_a_source_document_is_rejected(): void
+    {
+        $ctx = $this->setUpTenant();
+        $this->seedPurchaseMappings();
+
+        $this->postJson('/api/purchase/returns', $this->returnPayload($this->createVendor()), $ctx['headers'])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 'RETURN_SOURCE_REQUIRED');
+        $this->assertDatabaseCount('purchase_returns', 0, 'tenant');
+    }
+
+    public function test_return_from_unposted_bill_is_rejected_and_next_return_offers_only_the_remainder(): void
+    {
+        $ctx = $this->setUpTenant();
+        $this->seedPurchaseMappings();
+        $draft = $this->postJson('/api/purchase/bills', $this->vendorBillPayload(), $ctx['headers'])->assertStatus(201)->json('data');
+        $this->assertSame('draft', $draft['status']);
+        $this->postJson('/api/purchase/returns/from-bill/'.$draft['id'], [], $ctx['headers'])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 'RETURN_SOURCE_NOT_POSTED');
+
+        $bill = $this->postedBill($ctx);
+        $lineId = $bill['lines'][0]['id'];
+        $first = $this->postJson('/api/purchase/returns/from-bill/'.$bill['id'], ['lines' => [['vendor_bill_line_id' => $lineId, 'quantity' => 1]]], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/purchase/returns/'.$first['id'].'/post', [], $ctx['headers'])->assertOk();
+
+        $second = $this->postJson('/api/purchase/returns/from-bill/'.$bill['id'], [], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->assertEquals((float) $bill['lines'][0]['quantity'] - 1, (float) $second['lines'][0]['quantity']);
+    }
+
+    public function test_posting_a_second_draft_that_exceeds_the_remaining_quantity_is_rejected(): void
+    {
+        $ctx = $this->setUpTenant();
+        $this->seedPurchaseMappings();
+        $bill = $this->postedBill($ctx);
+        $quantity = (float) $bill['lines'][0]['quantity'];
+
+        // Dua draft sama-sama lolos saat dibuat, tetapi hanya satu yang boleh diposting.
+        $a = $this->postJson('/api/purchase/returns/from-bill/'.$bill['id'], [], $ctx['headers'])->assertStatus(201)->json('data');
+        $b = $this->postJson('/api/purchase/returns/from-bill/'.$bill['id'], [], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->assertEquals($quantity, (float) $b['lines'][0]['quantity']);
+
+        $this->patchJson('/api/purchase/returns/'.$a['id'].'/post', [], $ctx['headers'])->assertOk();
+        $this->patchJson('/api/purchase/returns/'.$b['id'].'/post', [], $ctx['headers'])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 'RETURN_QUANTITY_EXCEEDS_BILLED');
     }
 
     public function test_permission_denied_for_viewer(): void

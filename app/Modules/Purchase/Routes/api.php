@@ -105,4 +105,7 @@ Route::middleware(['auth:sanctum', 'company.access'])->prefix('purchase')->group
     Route::patch('/returns/{id}/post', [PurchaseReturnController::class, 'post'])->middleware('permission:purchase.returns.approve');
     Route::patch('/returns/{id}/void', [PurchaseReturnController::class, 'void'])->middleware('permission:purchase.returns.delete');
     Route::delete('/returns/{id}', [PurchaseReturnController::class, 'destroy'])->middleware('permission:purchase.returns.delete');
+    // Uang yang diterima kembali dari pemasok atas retur dari tagihan yang sudah dibayar. Izin mengikuti posting dan void retur.
+    Route::post('/returns/{id}/refunds', [PurchaseReturnController::class, 'refund'])->middleware('permission:purchase.returns.approve');
+    Route::patch('/returns/{id}/refunds/{refundId}/void', [PurchaseReturnController::class, 'voidRefund'])->middleware('permission:purchase.returns.delete');
 });
