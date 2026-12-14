@@ -1,21 +1,25 @@
 # Tes lengkap backend dijalankan di server GitHub, bukan di laptop. Render
 # diatur "Auto-Deploy: After CI Checks Pass", jadi kode baru hanya di-deploy
-# kalau job ini lulus.
+# kalau job ini lulus di `main`.
+#
+# CI hanya berjalan di `main` (setiap push/merge) dan manual lewat
+# workflow_dispatch. Pull request TIDAK memicu CI, supaya tes yang sama tidak
+# berjalan dua kali (sekali di PR, sekali lagi setelah merge). Sebelum merge,
+# jalankan tes sempit untuk area yang diubah di lokal, atau jalankan CI penuh
+# di branch dengan workflow_dispatch.
 name: Tests
 
 on:
   push:
     branches: [main]
-  pull_request:
   # Menjalankan tes di branch mana pun tanpa PR:
   #   gh workflow run tests.yml -R abuashifan/laravel_backend --ref <branch>
-  # Baru bisa dipakai setelah berkas ini ada di `main` (GitHub hanya mengenali
-  # workflow_dispatch dari workflow di branch default).
   workflow_dispatch:
 
 concurrency:
   group: tests-${{ github.ref }}
-  cancel-in-progress: true
+  # Di main tiap commit mendapat hasil sendiri; di branch lain run lama dibatalkan oleh push baru.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   phpunit:
