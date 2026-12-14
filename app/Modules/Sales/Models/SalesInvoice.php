@@ -6,6 +6,7 @@ use App\Modules\Journal\Models\JournalEntry;
 use App\Modules\MasterData\Models\ChartOfAccount;
 use App\Modules\MasterData\Models\Contact;
 use App\Modules\MasterData\Models\PaymentTerm;
+use App\Shared\Exceptions\ApiException;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -22,6 +23,26 @@ class SalesInvoice extends Model
     protected $table = 'sales_invoices';
 
     protected $guarded = [];
+
+    /**
+     * Uang yang sudah dikembalikan ke pelanggan atas retur (pengembalian dana) harus tetap tertutup oleh
+     * kelebihan bayar faktur ini (dibayar + potongan + retur - total). Membatalkan pembayaran atau retur lain
+     * yang membuat kelebihan bayar lebih kecil dari uang yang sudah dikembalikan ditolak, supaya saldo
+     * pelanggan tidak menyimpang dari saldo faktur. Pengembalian dananya dibatalkan lebih dulu.
+     */
+    protected static function booted(): void
+    {
+        static::saving(function (self $invoice): void {
+            if (! $invoice->exists || ! $invoice->isDirty(['paid_amount', 'returned_amount', 'settlement_discount_amount'])) {
+                return;
+            }
+            $refunded = (float) SalesReturnRefund::query()->where('sales_invoice_id', $invoice->id)->where('status', 'posted')->sum('amount');
+            $overpaid = max(0.0, (float) $invoice->paid_amount + (float) $invoice->settlement_discount_amount + (float) $invoice->returned_amount - (float) $invoice->grand_total);
+            if ($refunded > 0 && $overpaid + 0.004 < $refunded) {
+                throw ApiException::make('TRANSACTION_HAS_DEPENDENCY', 'Pengembalian dana retur pada faktur ini harus dibatalkan lebih dulu, karena perubahan ini membuat uang yang sudah dikembalikan melebihi kelebihan bayar.', 422);
+            }
+        });
+    }
 
     protected $casts = [
         'invoice_date' => 'date',

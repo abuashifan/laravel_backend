@@ -63,6 +63,40 @@ class PurchaseReturnRefundTest extends PurchaseTestCase
         $this->patchJson('/api/purchase/returns/'.$return['id'].'/void', ['reason' => 'salah'], $ctx['headers'])->assertOk();
     }
 
+    public function test_payment_or_other_return_cannot_be_voided_while_it_would_leave_the_refund_uncovered(): void
+    {
+        $ctx = $this->setUpTenant();
+        $accounts = $this->seedPurchaseMappings();
+        $bill = $this->postedBill($ctx);
+        $line = $bill['lines'][0];
+        $half = (float) $line['quantity'] / 2;
+        $grand = (float) $bill['grand_total'];
+
+        $payment = $this->postJson('/api/purchase/payments', ['vendor_id' => $bill['vendor_id'], 'vendor_bill_id' => $bill['id'], 'payment_date' => '2026-05-20', 'cash_bank_account_id' => $accounts['cash'], 'amount' => $grand / 2], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/purchase/payments/'.$payment['id'].'/post', [], $ctx['headers'])->assertOk();
+        $returns = [];
+        foreach ([1, 2] as $ignored) {
+            $return = $this->postJson('/api/purchase/returns/from-bill/'.$bill['id'], ['lines' => [['vendor_bill_line_id' => $line['id'], 'quantity' => $half]]], $ctx['headers'])->assertStatus(201)->json('data');
+            $this->patchJson('/api/purchase/returns/'.$return['id'].'/post', [], $ctx['headers'])->assertOk();
+            $returns[] = $return;
+        }
+
+        // Dibayar separuh, diretur seluruhnya: kelebihan bayar = separuh total, dikembalikan seluruhnya.
+        $second = $this->getJson('/api/purchase/returns/'.$returns[1]['id'], $ctx['headers'])->json('data');
+        $this->assertEquals($grand / 2, (float) $second['refundable_amount']);
+        $refund = $this->postJson('/api/purchase/returns/'.$returns[1]['id'].'/refunds', ['refund_date' => '2026-05-21', 'amount' => $grand / 2, 'cash_bank_account_id' => $accounts['cash']], $ctx['headers'])->assertStatus(201)->json('data');
+
+        $this->patchJson('/api/purchase/payments/'.$payment['id'].'/void', ['reason' => 'salah catat'], $ctx['headers'])
+            ->assertStatus(422)->assertJsonPath('code', 'TRANSACTION_HAS_DEPENDENCY');
+        $this->patchJson('/api/purchase/returns/'.$returns[0]['id'].'/void', ['reason' => 'salah catat'], $ctx['headers'])
+            ->assertStatus(422)->assertJsonPath('code', 'TRANSACTION_HAS_DEPENDENCY');
+        $this->assertEquals(0.0, $this->vendorBalance($ctx, $bill['vendor_id']));
+
+        $this->patchJson('/api/purchase/returns/'.$returns[1]['id'].'/refunds/'.$refund['refunds'][0]['id'].'/void', ['reason' => 'salah catat'], $ctx['headers'])->assertOk();
+        $this->patchJson('/api/purchase/returns/'.$returns[0]['id'].'/void', ['reason' => 'salah catat'], $ctx['headers'])->assertOk();
+        $this->patchJson('/api/purchase/payments/'.$payment['id'].'/void', ['reason' => 'salah catat'], $ctx['headers'])->assertOk();
+    }
+
     public function test_unpaid_bill_fully_returned_becomes_returned_not_paid_and_has_nothing_to_refund(): void
     {
         $ctx = $this->setUpTenant();
