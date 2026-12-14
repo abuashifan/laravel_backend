@@ -6,6 +6,7 @@ use App\Modules\Journal\Models\JournalEntry;
 use App\Modules\MasterData\Models\ChartOfAccount;
 use App\Modules\MasterData\Models\Contact;
 use App\Modules\MasterData\Models\PaymentTerm;
+use App\Shared\Exceptions\ApiException;
 use Database\Factories\Tenant\VendorBillFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -28,6 +29,26 @@ class VendorBill extends Model
     protected $table = 'vendor_bills';
 
     protected $guarded = [];
+
+    /**
+     * Uang yang sudah diterima kembali dari pemasok atas retur (pengembalian dana) harus tetap tertutup oleh
+     * kelebihan bayar tagihan ini (dibayar + potongan + retur - total). Membatalkan pembayaran atau retur lain
+     * yang membuat kelebihan bayar lebih kecil dari uang yang sudah diterima kembali ditolak, supaya saldo
+     * pemasok tidak menyimpang dari saldo tagihan. Pengembalian dananya dibatalkan lebih dulu.
+     */
+    protected static function booted(): void
+    {
+        static::saving(function (self $bill): void {
+            if (! $bill->exists || ! $bill->isDirty(['paid_amount', 'returned_amount', 'settlement_discount_amount'])) {
+                return;
+            }
+            $refunded = (float) PurchaseReturnRefund::query()->where('vendor_bill_id', $bill->id)->where('status', 'posted')->sum('amount');
+            $overpaid = max(0.0, (float) $bill->paid_amount + (float) $bill->settlement_discount_amount + (float) $bill->returned_amount - (float) $bill->grand_total);
+            if ($refunded > 0 && $overpaid + 0.004 < $refunded) {
+                throw ApiException::make('TRANSACTION_HAS_DEPENDENCY', 'Pengembalian dana retur pada tagihan ini harus dibatalkan lebih dulu, karena perubahan ini membuat uang yang sudah diterima kembali melebihi kelebihan bayar.', 422);
+            }
+        });
+    }
 
     protected $casts = [
         'bill_date' => 'date',

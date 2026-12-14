@@ -92,6 +92,32 @@ class SalesReturnRefundTest extends SalesTestCase
         $this->patchJson('/api/sales/returns/'.$return['id'].'/void', ['reason' => 'salah'], $ctx['headers'])->assertOk();
     }
 
+    public function test_payment_or_other_return_cannot_be_voided_while_it_would_leave_the_refund_uncovered(): void
+    {
+        $ctx = $this->setUpTenant();
+        $cash = $this->seedMappings();
+        $invoice = $this->postedInvoice($ctx, 100, 4);
+        $receipt = $this->postJson('/api/sales/receipts', ['receipt_date' => '2026-05-20', 'customer_id' => $invoice['customer_id'], 'sales_invoice_id' => $invoice['id'], 'cash_bank_account_id' => $cash, 'amount' => 200], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/sales/receipts/'.$receipt['id'].'/post', [], $ctx['headers'])->assertOk();
+        $first = $this->postedReturn($ctx, $invoice, 2);
+        $second = $this->postedReturn($ctx, $invoice, 2);
+
+        // Total 400, dibayar 200, diretur 400: kelebihan bayar 200, dikembalikan seluruhnya.
+        $refund = $this->postJson('/api/sales/returns/'.$second['id'].'/refunds', ['refund_date' => '2026-05-21', 'amount' => 200, 'cash_bank_account_id' => $cash], $ctx['headers'])->assertStatus(201)->json('data');
+
+        // Membatalkan pembayaran atau retur pertama akan membuat uang yang sudah dikembalikan melebihi kelebihan bayar.
+        $this->patchJson('/api/sales/receipts/'.$receipt['id'].'/void', ['reason' => 'salah catat'], $ctx['headers'])
+            ->assertStatus(422)->assertJsonPath('code', 'TRANSACTION_HAS_DEPENDENCY');
+        $this->patchJson('/api/sales/returns/'.$first['id'].'/void', ['reason' => 'salah catat'], $ctx['headers'])
+            ->assertStatus(422)->assertJsonPath('code', 'TRANSACTION_HAS_DEPENDENCY');
+        $this->assertEquals(0.0, $this->customerBalance($ctx, $invoice['customer_id']));
+
+        // Setelah pengembalian dana dibatalkan, keduanya boleh dibatalkan.
+        $this->patchJson('/api/sales/returns/'.$second['id'].'/refunds/'.$refund['refunds'][0]['id'].'/void', ['reason' => 'salah catat'], $ctx['headers'])->assertOk();
+        $this->patchJson('/api/sales/returns/'.$first['id'].'/void', ['reason' => 'salah catat'], $ctx['headers'])->assertOk();
+        $this->patchJson('/api/sales/receipts/'.$receipt['id'].'/void', ['reason' => 'salah catat'], $ctx['headers'])->assertOk();
+    }
+
     public function test_refund_requires_a_posted_return_and_a_cash_account(): void
     {
         $ctx = $this->setUpTenant();
