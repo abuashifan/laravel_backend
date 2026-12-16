@@ -18,7 +18,7 @@ use Illuminate\Support\Facades\DB;
  */
 class CashFlowDirectService
 {
-    private const SECTION_LABELS = [
+    protected const SECTION_LABELS = [
         'operating' => 'Aktivitas Operasi',
         'investing' => 'Aktivitas Investasi',
         'financing' => 'Aktivitas Pendanaan',
@@ -163,7 +163,7 @@ class CashFlowDirectService
      * @param  array<string,array<string,mixed>>  $lines
      * @return list<array<string,mixed>>
      */
-    private function groupIntoSections(array $lines): array
+    protected function groupIntoSections(array $lines): array
     {
         $bySection = [];
         foreach ($lines as $line) {
@@ -204,7 +204,7 @@ class CashFlowDirectService
      * @param  array<string,mixed>  $filters
      * @return array<string,float>
      */
-    private function buildSummary(array $filters, array $cashAccounts, string $start, string $end): array
+    protected function buildSummary(array $filters, array $cashAccounts, string $start, string $end): array
     {
         $accountIds = array_map(fn ($a) => (int) $a['account_id'], $cashAccounts);
         $normalById = [];
@@ -280,7 +280,7 @@ class CashFlowDirectService
     /**
      * @return array<int,array{account_id:int,account_code:string,account_name:string,normal_balance:string,is_active:bool}>
      */
-    private function getCashAccounts(): array
+    protected function getCashAccounts(): array
     {
         // `effectiveCashBankIds()`, bukan kolom `is_cash_bank` literal -- akun
         // anak yang mewarisi sifat cash/bank dari induknya (lihat
@@ -305,7 +305,7 @@ class CashFlowDirectService
     /**
      * @return array<string,float>
      */
-    private function emptySummary(): array
+    protected function emptySummary(): array
     {
         return [
             'opening_cash_balance' => 0.0,
@@ -316,7 +316,7 @@ class CashFlowDirectService
         ];
     }
 
-    private function baseReportableCashLineQuery(): Builder
+    protected function baseReportableCashLineQuery(): Builder
     {
         $query = DB::connection('tenant')->table('journal_entry_lines as jel')
             ->join('journal_entries as je', 'je.id', '=', 'jel.journal_entry_id')
