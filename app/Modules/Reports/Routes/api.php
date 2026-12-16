@@ -2,6 +2,7 @@
 
 use App\Modules\Reports\Controllers\AccountLedgerDetailController;
 use App\Modules\Reports\Controllers\BalanceSheetController;
+use App\Modules\Reports\Controllers\CashBasisController;
 use App\Modules\Reports\Controllers\CashByInvoicePeriodController;
 use App\Modules\Reports\Controllers\CashFlowController;
 use App\Modules\Reports\Controllers\CashFlowDirectController;
@@ -35,6 +36,8 @@ Route::middleware(['auth:sanctum', 'company.access'])->prefix('reports')->group(
     Route::get('/cash-flow-direct', [CashFlowDirectController::class, 'index'])->middleware('permission:reports.financial.view');
     Route::get('/cash-flow-department', [CashFlowDirectController::class, 'byDepartment'])->middleware('permission:reports.financial.view');
     Route::get('/cash-flow-invoice-period', [CashByInvoicePeriodController::class, 'index'])->middleware('permission:reports.financial.view');
+    Route::get('/cash-basis-income', [CashBasisController::class, 'income'])->middleware('permission:reports.financial.view');
+    Route::get('/accrual-cash-bridge', [CashBasisController::class, 'bridge'])->middleware('permission:reports.financial.view');
     Route::get('/retained-earnings', [RetainedEarningsController::class, 'index'])->middleware('permission:reports.financial.view');
     Route::get('/equity-changes', [EquityChangesController::class, 'index'])->middleware('permission:reports.financial.view');
     Route::get('/financial-summary', [FinancialSummaryController::class, 'index'])->middleware('permission:reports.financial.view');

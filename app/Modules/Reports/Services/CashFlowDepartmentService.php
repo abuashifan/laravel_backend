@@ -189,7 +189,7 @@ class CashFlowDepartmentService extends CashFlowDirectService
      * @param  iterable<object>  $cashJes
      * @return array<int,array<string,float>> je_id => [kunci departemen => porsi]
      */
-    private function lookThroughShares(iterable $cashJes): array
+    protected function lookThroughShares(iterable $cashJes): array
     {
         $bySource = [];
         foreach ($cashJes as $je) {
@@ -394,7 +394,7 @@ class CashFlowDepartmentService extends CashFlowDirectService
     /**
      * @return array{cash_in:float,cash_out:float,net:float}
      */
-    private function amounts(float $in, float $out): array
+    protected function amounts(float $in, float $out): array
     {
         return ['cash_in' => round($in, 2), 'cash_out' => round($out, 2), 'net' => round($in - $out, 2)];
     }
@@ -405,7 +405,7 @@ class CashFlowDepartmentService extends CashFlowDirectService
      * @param  list<string|int>  $keys
      * @return list<array{key:string,id:int|null,code:string|null,name:string}>
      */
-    private function departmentColumns(array $keys): array
+    protected function departmentColumns(array $keys): array
     {
         $ids = array_values(array_filter(array_map('intval', array_filter($keys, fn ($k) => (string) $k !== self::NONE))));
         $depts = $ids === [] ? collect() : Department::query()->whereIn('id', $ids)->orderBy('code')->get(['id', 'code', 'name']);
