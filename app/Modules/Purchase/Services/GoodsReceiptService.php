@@ -150,7 +150,7 @@ class GoodsReceiptService
         })->filter(fn (array $line): bool => (float) $line['quantity'] > 0)->values()->toArray();
 
         if ($lines === []) {
-            throw ApiException::make('PURCHASE_ORDER_ALREADY_RECEIVED', 'Purchase order has no remaining quantity to receive.', 422);
+            throw ApiException::make('PURCHASE_ORDER_ALREADY_RECEIVED', 'Pesanan pembelian sudah diterima seluruhnya, tidak ada sisa barang yang bisa diterima.', 422);
         }
 
         return $this->create(array_merge([
