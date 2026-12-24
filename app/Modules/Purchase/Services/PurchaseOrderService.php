@@ -61,6 +61,12 @@ class PurchaseOrderService
             $query->where('vendor_id', (int) $filters['vendor_id']);
         }
 
+        // Untuk pilihan "Dari Purchase Order" di penerimaan barang: hanya pesanan yang masih punya sisa barang diterima.
+        if (! empty($filters['receivable'])) {
+            $query->whereIn('status', ['confirmed', 'partially_received', 'partially_billed', 'billed'])
+                ->whereHas('lines', fn ($lines) => $lines->whereColumn('received_quantity', '<', 'quantity'));
+        }
+
         return $this->applyListQuery($query, $filters);
     }
 

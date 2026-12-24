@@ -162,7 +162,7 @@ class BusinessReferenceValidator
         $product = $this->product((int) $line['product_id'], true);
 
         if ($requireWarehouse && empty($line['warehouse_id'])) {
-            throw ApiException::make('WAREHOUSE_REQUIRED', 'Warehouse is required for stock item.', 422);
+            throw ApiException::make('WAREHOUSE_REQUIRED', 'Gudang wajib diisi untuk produk berstok.', 422);
         }
         if (! empty($line['warehouse_id'])) {
             $this->warehouse((int) $line['warehouse_id']);
@@ -224,7 +224,7 @@ class BusinessReferenceValidator
         }
 
         if (empty($line['warehouse_id'])) {
-            throw ApiException::make('WAREHOUSE_REQUIRED', 'Warehouse is required for stock item.', 422);
+            throw ApiException::make('WAREHOUSE_REQUIRED', 'Gudang wajib diisi untuk produk berstok.', 422);
         }
 
         $this->warehouse((int) $line['warehouse_id']);

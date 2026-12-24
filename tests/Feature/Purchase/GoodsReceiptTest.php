@@ -75,6 +75,56 @@ class GoodsReceiptTest extends PurchaseTestCase
         $this->assertSame('received', PurchaseOrder::query()->find($order['id'])->status);
     }
 
+    public function test_saving_a_receipt_requires_a_warehouse_for_stock_items_but_not_for_converted_drafts(): void
+    {
+        $ctx = $this->setUpTenant();
+
+        // Form simpan: produk berstok tanpa gudang ditolak, ditandai di barisnya.
+        $payload = $this->goodsReceiptPayload();
+        unset($payload['lines'][0]['warehouse_id']);
+        $this->postJson('/api/purchase/goods-receipts', $payload, $ctx['headers'])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['lines.0.warehouse_id', 'warehouse_id']);
+
+        // Gudang di header cukup.
+        $payload['warehouse_id'] = $this->defaultWarehouseId;
+        $this->postJson('/api/purchase/goods-receipts', $payload, $ctx['headers'])->assertStatus(201);
+
+        // Draft yang dibuat otomatis dari PO tetap boleh tanpa gudang agar bisa dilengkapi di form.
+        $order = $this->createOrder($ctx);
+        $this->postJson('/api/purchase/goods-receipts/from-purchase-order/'.$order['id'], [], $ctx['headers'])->assertStatus(201);
+    }
+
+    public function test_purchase_order_list_can_be_limited_to_orders_with_quantity_left_to_receive(): void
+    {
+        $ctx = $this->setUpTenant();
+        $this->seedPurchaseMappings(interim: true);
+        $open = $this->createOrder($ctx);
+        $done = $this->createOrder($ctx);
+        foreach ([$open, $done] as $order) {
+            $this->patchJson('/api/purchase/orders/'.$order['id'].'/approve', [], $ctx['headers'])->assertOk();
+            $this->patchJson('/api/purchase/orders/'.$order['id'].'/confirm', [], $ctx['headers'])->assertOk();
+        }
+
+        // Terima penuh PO kedua.
+        $receipt = $this->postJson('/api/purchase/goods-receipts/from-purchase-order/'.$done['id'], [], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/purchase/goods-receipts/'.$receipt['id'].'/receive', [], $ctx['headers'])->assertOk();
+
+        $resp = $this->getJson('/api/purchase/orders?receivable=1&per_page=50&page=1', $ctx['headers'])->assertOk();
+        $ids = collect($resp->json('data.data'))->pluck('id')->all();
+        $this->assertContains($open['id'], $ids);
+        $this->assertNotContains($done['id'], $ids);
+
+        // Tanpa filter, keduanya tampil.
+        $all = collect($this->getJson('/api/purchase/orders?per_page=50&page=1', $ctx['headers'])->json('data.data'))->pluck('id')->all();
+        $this->assertContains($done['id'], $all);
+
+        // Pesan penolakan berbahasa Indonesia.
+        $this->postJson('/api/purchase/goods-receipts/from-purchase-order/'.$done['id'], [], $ctx['headers'])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 'PURCHASE_ORDER_ALREADY_RECEIVED');
+    }
+
     public function test_cannot_receive_more_than_remaining_purchase_order_quantity(): void
     {
         $ctx = $this->setUpTenant();
