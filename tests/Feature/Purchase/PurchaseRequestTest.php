@@ -4,6 +4,7 @@ namespace Tests\Feature\Purchase;
 
 use App\Modules\Inventory\Models\StockMovement;
 use App\Modules\Purchase\Models\PurchaseRequest;
+use App\Shared\Models\CompanyAccountingSetting;
 use Illuminate\Support\Facades\DB;
 
 class PurchaseRequestTest extends PurchaseTestCase
@@ -30,6 +31,55 @@ class PurchaseRequestTest extends PurchaseTestCase
 
         $this->assertDatabaseCount('purchase_requests', 1, 'tenant');
         $this->assertDatabaseCount('purchase_request_lines', 1, 'tenant');
+    }
+
+    public function test_simple_auto_post_without_approval_creates_request_already_approved_and_still_editable(): void
+    {
+        $ctx = $this->setUpTenant();
+        CompanyAccountingSetting::query()->where('company_id', $ctx['company']->id)->update([
+            'transaction_workflow_mode' => 'simple_auto_post',
+            'auto_post_transactions' => true,
+            'approval_enabled' => false,
+        ]);
+
+        $request = $this->postJson('/api/purchase/requests', $this->purchaseRequestPayload(), $ctx['headers'])
+            ->assertStatus(201)
+            ->assertJsonPath('data.status', 'approved')
+            ->assertJsonPath('data.is_editable', true)
+            ->json('data');
+        $this->assertNotNull($request['submitted_by']);
+        $this->assertNotNull($request['approved_by']);
+        $this->assertNotNull($request['approved_at']);
+
+        // Masih bisa diubah selama belum dijadikan PO.
+        $this->patchJson('/api/purchase/requests/'.$request['id'], $this->purchaseRequestPayload([
+            'lines' => [['description' => 'Koreksi', 'quantity' => 1, 'estimated_unit_price' => 10]],
+        ]), $ctx['headers'])->assertStatus(200)->assertJsonPath('data.status', 'approved');
+
+        // Langsung bisa dijadikan PO tanpa submit/approve manual.
+        $this->postJson('/api/purchase/orders/from-request/'.$request['id'], ['vendor_id' => $this->createVendor()], $ctx['headers'])->assertStatus(201);
+    }
+
+    public function test_request_stays_draft_and_locked_after_approval_when_approval_is_enabled_even_in_simple_mode(): void
+    {
+        $ctx = $this->setUpTenant();
+        CompanyAccountingSetting::query()->where('company_id', $ctx['company']->id)->update([
+            'transaction_workflow_mode' => 'simple_auto_post',
+            'auto_post_transactions' => true,
+            'approval_enabled' => true,
+        ]);
+
+        $request = $this->postJson('/api/purchase/requests', $this->purchaseRequestPayload(), $ctx['headers'])
+            ->assertStatus(201)
+            ->assertJsonPath('data.status', 'draft')
+            ->json('data');
+
+        // Setelah disetujui manual, tidak bisa diubah lagi.
+        $this->patchJson('/api/purchase/requests/'.$request['id'].'/submit', [], $ctx['headers'])->assertOk();
+        $this->patchJson('/api/purchase/requests/'.$request['id'].'/approve', [], $ctx['headers'])->assertOk();
+        $this->getJson('/api/purchase/requests/'.$request['id'], $ctx['headers'])->assertJsonPath('data.is_editable', false);
+        $this->patchJson('/api/purchase/requests/'.$request['id'], $this->purchaseRequestPayload(), $ctx['headers'])
+            ->assertStatus(422)->assertJsonPath('code', 'PURCHASE_REQUEST_NOT_EDITABLE');
     }
 
     public function test_can_update_draft_purchase_request(): void

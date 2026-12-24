@@ -68,9 +68,23 @@ class PurchaseRequestService
 
     public function find(int $id): PurchaseRequest
     {
-        return PurchaseRequest::query()
+        return $this->withEditableFlag(PurchaseRequest::query()
             ->with('lines.product', 'lines.unit', 'department', 'project')
-            ->findOrFail($id);
+            ->findOrFail($id));
+    }
+
+    /** Draft selalu boleh diubah; Disetujui hanya di mode Sederhana tanpa approval (permintaan langsung disetujui saat dibuat). */
+    public function isEditable(PurchaseRequest $request): bool
+    {
+        return $request->status === 'draft'
+            || ($request->status === 'approved' && $this->shouldSkipDraftApprovalOnCreate());
+    }
+
+    private function withEditableFlag(PurchaseRequest $request): PurchaseRequest
+    {
+        $request->setAttribute('is_editable', $this->isEditable($request));
+
+        return $request;
     }
 
     public function create(array $data): PurchaseRequest
@@ -80,13 +94,20 @@ class PurchaseRequestService
             throw ApiException::make('COMPANY_NOT_FOUND', 'Company context not resolved.', 422);
         }
 
-        return DB::connection('tenant')->transaction(function () use ($company, $data) {
+        // Mode Sederhana tanpa approval: permintaan langsung Disetujui (sama seperti PO yang langsung Dikonfirmasi).
+        $autoApprove = $this->shouldSkipDraftApprovalOnCreate();
+
+        return DB::connection('tenant')->transaction(function () use ($company, $data, $autoApprove) {
             $number = $this->documentNumberService->generate($company, DocumentType::PURCHASE_REQUEST, (string) $data['request_date']);
             $lines = $this->normalizeRequestLines((array) $data['lines']);
 
             $request = PurchaseRequest::query()->create(array_merge($this->guardedPurchaseHeader($data), [
                 'request_number' => $number,
-                'status' => 'draft',
+                'status' => $autoApprove ? 'approved' : 'draft',
+                'submitted_by' => $autoApprove ? auth()->id() : null,
+                'submitted_at' => $autoApprove ? now() : null,
+                'approved_by' => $autoApprove ? auth()->id() : null,
+                'approved_at' => $autoApprove ? now() : null,
                 'estimated_total' => $this->estimatedTotal($lines),
                 'created_by' => auth()->id(),
                 'updated_by' => auth()->id(),
@@ -96,13 +117,13 @@ class PurchaseRequestService
             $request = $request->refresh()->load('lines', 'department', 'project');
             $this->auditPurchase($this->auditLogService, 'purchase_request.created', $request, 'request_number');
 
-            return $request;
+            return $this->withEditableFlag($request);
         });
     }
 
     public function update(PurchaseRequest $request, array $data): PurchaseRequest
     {
-        if (! in_array($request->status, ['draft'], true)) {
+        if (! $this->isEditable($request)) {
             throw ApiException::make('PURCHASE_REQUEST_NOT_EDITABLE', 'Purchase request status is not editable.', 422);
         }
 
@@ -135,7 +156,7 @@ class PurchaseRequestService
             $request = $request->refresh()->load('lines', 'department', 'project');
             $this->auditPurchase($this->auditLogService, 'purchase_request.updated', $request, 'request_number');
 
-            return $request;
+            return $this->withEditableFlag($request);
         });
     }
 
