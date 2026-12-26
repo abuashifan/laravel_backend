@@ -3,8 +3,6 @@
 namespace App\Modules\Sales\Controllers;
 
 use App\Http\Controllers\Controller;
-use App\Modules\Reports\Requests\InvoiceSettlementSummaryRequest;
-use App\Modules\Reports\Services\InvoiceSettlementSummaryService;
 use App\Modules\Sales\Services\ARAgingService;
 use App\Modules\Sales\Services\ARReconciliationService;
 use App\Modules\Sales\Services\ARSubsidiaryLedgerService;
@@ -20,7 +18,6 @@ class AccountsReceivableController extends Controller
         private readonly ARSubsidiaryLedgerService $ledgerService,
         private readonly ARAgingService $agingService,
         private readonly ARReconciliationService $reconciliationService,
-        private readonly InvoiceSettlementSummaryService $settlementSummaryService,
     ) {}
 
     public function customerSummary(Request $request): JsonResponse
@@ -56,13 +53,5 @@ class AccountsReceivableController extends Controller
     public function reconciliation(Request $request): JsonResponse
     {
         return $this->successResponse($this->reconciliationService->compareSubsidiaryToGL($request->query()), 'AR reconciliation retrieved successfully');
-    }
-
-    public function settlementSummary(InvoiceSettlementSummaryRequest $request): JsonResponse
-    {
-        return $this->successResponse(
-            $this->settlementSummaryService->getSummary($request->validated() + ['type' => InvoiceSettlementSummaryService::TYPE_SALES]),
-            'AR settlement summary retrieved successfully',
-        );
     }
 }
