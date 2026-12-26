@@ -9,6 +9,7 @@ use App\Modules\Reports\Controllers\CashFlowDirectController;
 use App\Modules\Reports\Controllers\EquityChangesController;
 use App\Modules\Reports\Controllers\FinancialSummaryController;
 use App\Modules\Reports\Controllers\GeneralLedgerController;
+use App\Modules\Reports\Controllers\InvoiceSettlementSummaryController;
 use App\Modules\Reports\Controllers\JournalListReportController;
 use App\Modules\Reports\Controllers\MultiPeriodReportController;
 use App\Modules\Reports\Controllers\ProductHistoryReportController;
@@ -79,4 +80,11 @@ Route::middleware(['auth:sanctum', 'company.access'])->prefix('reports')->group(
         Route::get('/efaktur/sales', [EfakturExportController::class, 'sales'])->middleware('permission:reports.tax.export');
         Route::get('/efaktur/purchase', [EfakturExportController::class, 'purchase'])->middleware('permission:reports.tax.export');
     });
+});
+
+// Rekap faktur/tagihan dan pelunasannya. Alamatnya di bawah /sales/ar dan /purchase/ap (bersama
+// laporan piutang/utang lain), tetapi dilayani modul Laporan karena membaca penjualan dan pembelian.
+Route::middleware(['auth:sanctum', 'company.access'])->group(function () {
+    Route::get('/sales/ar/settlement-summary', [InvoiceSettlementSummaryController::class, 'sales'])->middleware('permission:sales.ar.view');
+    Route::get('/purchase/ap/settlement-summary', [InvoiceSettlementSummaryController::class, 'purchase'])->middleware('permission:purchase.ap.view');
 });
