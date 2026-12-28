@@ -266,6 +266,18 @@ class StockMovementService
             }
 
             $reversal = $this->createReversal($movement, $reason);
+            // Jurnal asli sudah void (tidak dihitung laporan), jadi jurnal pembaliknya harus void juga.
+            // Kalau tetap posted, pembatalan terhitung dua kali di buku besar.
+            if ($movement->journal_entry_id && $reversal->journal_entry_id) {
+                JournalEntry::query()
+                    ->whereKey((int) $reversal->journal_entry_id)
+                    ->update([
+                        'status' => 'void',
+                        'voided_by' => auth()->id(),
+                        'voided_at' => now(),
+                        'void_reason' => $reason,
+                    ]);
+            }
             $movement->status = 'void';
             $movement->voided_by = auth()->id();
             $movement->voided_at = now();

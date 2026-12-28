@@ -46,6 +46,7 @@ class InventoryPurchaseIntegrationTest extends JournalTestCase
         $p = Product::query()->create(['product_code' => 'SKU1', 'product_name' => 'Item', 'product_type' => 'goods', 'unit_id' => $unit->id, 'is_stock_item' => true, 'is_active' => true]);
 
         $po = PurchaseOrder::query()->create([
+            'subtotal_after_discount' => 10000,
             'order_number' => 'PO-001',
             'order_date' => '2026-01-01',
             'vendor_id' => $vendor->id,
@@ -64,6 +65,7 @@ class InventoryPurchaseIntegrationTest extends JournalTestCase
             'quantity' => 10,
             'unit_id' => $unit->id,
             'unit_price' => 1000,
+            'subtotal_after_discount' => 10000,
             'warehouse_id' => $wh->id,
             'sort_order' => 0,
         ]);

@@ -116,7 +116,7 @@ class AccrualToCashBridgeService extends CashFlowDirectService
      */
     private function line(string $key, string $label, float $amount, string $type = 'item'): array
     {
-        return ['key' => $key, 'label' => $label, 'amount' => round($amount, 2), 'type' => $type];
+        return ['key' => $key, 'label' => $label, 'amount' => round($amount, 2) + 0.0, 'type' => $type];
     }
 
     /**

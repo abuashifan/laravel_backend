@@ -24,7 +24,7 @@ class StockBalanceRebuildService
         DB::connection('tenant')->transaction(function () use ($productId) {
             StockBalance::query()->where('product_id', $productId)->delete();
 
-            $this->replayLines(StockMovementLine::query()->where('product_id', $productId));
+            $this->replayLines(StockMovementLine::query()->where('stock_movement_lines.product_id', $productId));
         });
     }
 
@@ -33,7 +33,7 @@ class StockBalanceRebuildService
         DB::connection('tenant')->transaction(function () use ($warehouseId) {
             StockBalance::query()->where('warehouse_id', $warehouseId)->delete();
 
-            $this->replayLines(StockMovementLine::query()->where('warehouse_id', $warehouseId));
+            $this->replayLines(StockMovementLine::query()->where('stock_movement_lines.warehouse_id', $warehouseId));
         });
     }
 
@@ -46,8 +46,8 @@ class StockBalanceRebuildService
                 ->delete();
 
             $this->replayLines(StockMovementLine::query()
-                ->where('product_id', $productId)
-                ->where('warehouse_id', $warehouseId));
+                ->where('stock_movement_lines.product_id', $productId)
+                ->where('stock_movement_lines.warehouse_id', $warehouseId));
         });
     }
 
@@ -57,6 +57,8 @@ class StockBalanceRebuildService
             ->select('stock_movement_lines.*')
             ->join('stock_movements', 'stock_movements.id', '=', 'stock_movement_lines.stock_movement_id')
             ->where('stock_movements.status', 'posted')
+            // Mutasi yang dibatalkan sudah dikecualikan, jadi mutasi pembaliknya juga.
+            ->whereNull('stock_movements.reversal_of_id')
             ->orderBy('stock_movements.movement_date')
             ->orderBy('stock_movements.movement_number')
             ->orderBy('stock_movement_lines.sort_order')

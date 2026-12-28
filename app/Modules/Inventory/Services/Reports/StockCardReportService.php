@@ -40,7 +40,8 @@ class StockCardReportService
         if ($includeVoid) {
             $base->whereIn('stock_movements.status', ['posted', 'void']);
         } else {
-            $base->where('stock_movements.status', 'posted');
+            // Mutasi batal tidak tampil, jadi pembaliknya juga tidak (keduanya tampil lewat include_void).
+            $base->where('stock_movements.status', 'posted')->whereNull('stock_movements.reversal_of_id');
         }
 
         $openingQty = 0.0;

@@ -35,6 +35,8 @@ class InventoryValuationService
             ->select('stock_movement_lines.*')
             ->join('stock_movements', 'stock_movements.id', '=', 'stock_movement_lines.stock_movement_id')
             ->where('stock_movements.status', 'posted')
+            // Mutasi yang dibatalkan sudah dikecualikan, jadi mutasi pembaliknya juga.
+            ->whereNull('stock_movements.reversal_of_id')
             ->orderBy('stock_movements.movement_date')
             ->orderBy('stock_movements.movement_number')
             ->orderBy('stock_movement_lines.sort_order')

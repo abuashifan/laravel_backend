@@ -3,9 +3,12 @@
 namespace Tests\TenantPgsql;
 
 use App\Modules\Journal\Models\JournalEntry;
+use App\Modules\MasterData\Models\AccountMapping;
 use App\Modules\MasterData\Models\ChartOfAccount;
 use App\Modules\MasterData\Services\ChartOfAccountService;
+use App\Modules\Reports\Services\ReconciliationReportService;
 use App\Modules\Reports\Services\TrialBalanceService;
+use App\Shared\AccountMapping\AccountMappingKey;
 use App\Shared\Reports\Data\TrialBalanceFilter;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
@@ -141,5 +144,28 @@ class PostgresTenantQueryTest extends PostgresTenantTestCase
         $this->assertEquals(250.0, (float) $rows['1100']['period_debit']);
         $this->assertEquals(1250.0, (float) $rows['1100']['ending_debit']);
         $this->assertEquals(1250.0, (float) $rows['3100']['ending_credit']);
+    }
+
+    /**
+     * `journal_entries.source_id` bertipe teks. Rekonsiliasi GRNI dulu men-join-nya ke
+     * `stock_movements.id` (bigint): SQLite membolehkan, Postgres menolak, jadi laporannya 500.
+     */
+    public function test_reconciliation_reports_run_on_postgres(): void
+    {
+        $storage = $this->storage();
+        $schema = $this->uniqueSchema('recon');
+        $storage->create($schema, $schema);
+        $storage->connect($schema, $schema);
+        $exitCode = Artisan::call('migrate', ['--database' => 'tenant', '--path' => 'database/migrations/tenant', '--force' => true]);
+        $this->assertSame(0, $exitCode, 'Migration tenant gagal: '.Artisan::output());
+
+        $interim = ChartOfAccount::query()->create(['account_code' => '2190', 'account_name' => 'Interim', 'account_type' => 'liability', 'normal_balance' => 'credit', 'is_active' => true]);
+        AccountMapping::query()->create(['mapping_key' => AccountMappingKey::PURCHASE_INVENTORY_INTERIM, 'module' => 'purchase', 'account_id' => $interim->id, 'is_active' => true]);
+
+        $service = app(ReconciliationReportService::class);
+        $filters = ['start_date' => '2026-01-01', 'end_date' => '2026-12-31'];
+        foreach (['grni', 'inventory', 'customerDeposits', 'vendorDeposits'] as $report) {
+            $this->assertSame([], $service->{$report}($filters)['data'], $report);
+        }
     }
 }

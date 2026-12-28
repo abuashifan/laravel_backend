@@ -263,6 +263,11 @@ class ReconciliationReportTest extends JournalTestCase
         $this->assertSame(500.0, (float) $res->json('data.summary.total_gl_inventory'));
         $this->assertSame(0.0, (float) $res->json('data.summary.total_difference'));
         $this->assertSame('matched', $res->json('data.data.0.status'));
+
+        // Periode yang dimulai setelah mutasinya tetap memakai saldo kumulatif.
+        $later = $this->getJson('/api/reports/reconciliation/inventory?start_date=2026-02-01&end_date=2026-02-28', $ctx['headers'])
+            ->assertStatus(200);
+        $this->assertSame(0.0, (float) $later->json('data.summary.total_difference'));
     }
 
     public function test_grni_reconciliation_reports_outstanding_goods_receipt_against_interim_gl(): void
@@ -286,6 +291,7 @@ class ReconciliationReportTest extends JournalTestCase
             'order_date' => '2026-01-01',
             'vendor_id' => $vendor->id,
             'status' => 'confirmed',
+            'subtotal_after_discount' => 50,
             'grand_total' => 50,
         ]);
         $poLine = PurchaseOrderLine::query()->create([
@@ -294,6 +300,7 @@ class ReconciliationReportTest extends JournalTestCase
             'description' => 'GRNI Item',
             'quantity' => 10,
             'unit_price' => 5,
+            'subtotal_after_discount' => 50,
             'line_total' => 50,
             'warehouse_id' => $warehouse->id,
         ]);
@@ -342,6 +349,28 @@ class ReconciliationReportTest extends JournalTestCase
         $this->assertSame(50.0, (float) $res->json('data.summary.total_estimated_outstanding_amount'));
         $this->assertSame(50.0, (float) $res->json('data.summary.total_grni_gl_balance_related'));
         $this->assertSame('matched', $res->json('data.data.0.status'));
+    }
+
+    public function test_deposit_reconciliation_includes_fully_allocated_deposits(): void
+    {
+        $ctx = $this->setUpTenant(role: 'finance');
+        $common = [
+            'cash_bank_account_id' => $ctx['accounts']['debit'],
+            'amount' => 100,
+            'allocated_amount' => 100,
+            'remaining_amount' => 0,
+            'status' => 'fully_allocated',
+            'posted_at' => now(),
+        ];
+        CustomerDeposit::query()->create($common + ['deposit_number' => 'CD-FULL', 'deposit_date' => '2026-01-07', 'customer_id' => $this->customer('CUST-FULL', 'Full')->id]);
+        VendorDeposit::query()->create($common + ['deposit_number' => 'VD-FULL', 'deposit_date' => '2026-01-08', 'vendor_id' => $this->vendor('VEND-FULL', 'Full')->id]);
+
+        foreach (['customer-deposits', 'vendor-deposits'] as $report) {
+            $res = $this->getJson('/api/reports/reconciliation/'.$report.'?date_to=2026-01-31', $ctx['headers'])->assertStatus(200);
+            $this->assertSame(100.0, (float) $res->json('data.summary.total_deposit'), $report);
+            $this->assertSame(100.0, (float) $res->json('data.summary.total_allocated'), $report);
+            $this->assertSame(0.0, (float) $res->json('data.summary.total_unapplied'), $report);
+        }
     }
 
     public function test_unapplied_deposit_reports_return_remaining_amounts_and_contact_numbers(): void

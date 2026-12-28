@@ -163,6 +163,41 @@ class DirectVendorBillStockTest extends TenantTestCase
         $this->assertBillJournalBalances($bill['id']);
     }
 
+    public function test_direct_vendor_bill_stock_value_equals_the_discounted_inventory_journal(): void
+    {
+        $product = $this->createProduct('H6-DISC', true);
+        $bill = $this->createVendorBill($this->createVendor(), [
+            ['discount_type' => 'percent', 'discount_value' => 5] + $this->billLine($product, 10, 100, $this->warehouse->id),
+        ], false);
+        $this->postBill($bill['id']);
+
+        $movement = StockMovement::query()->where('source_type', 'vendor_bill')->where('source_id', $bill['id'])->firstOrFail();
+        $this->assertSame(950.0, (float) $movement->total_value);
+        $this->assertSame(95.0, (float) StockBalance::query()->where('product_id', $product->id)->firstOrFail()->average_cost);
+        $this->assertJournalDebit($bill['id'], $this->accounts['inventory'], 950.0);
+    }
+
+    public function test_goods_receipt_from_discounted_order_leaves_no_grni_balance_after_billing(): void
+    {
+        $product = $this->createProduct('H6-GR-DISC', true);
+        $order = $this->postJson('/api/purchase/orders', [
+            'vendor_id' => $this->createVendor()->id,
+            'order_date' => '2026-05-20',
+            'is_taxable' => false,
+            'lines' => [['discount_type' => 'percent', 'discount_value' => 10] + $this->billLine($product, 10, 100, $this->warehouse->id)],
+        ], $this->headers)->assertCreated()->json('data');
+        $this->patchJson('/api/purchase/orders/'.$order['id'].'/confirm', [], $this->headers)->assertSuccessful();
+        $receipt = $this->postJson('/api/purchase/goods-receipts/from-purchase-order/'.$order['id'], [], $this->headers)->assertCreated()->json('data');
+        $this->patchJson('/api/purchase/goods-receipts/'.$receipt['id'].'/receive', [], $this->headers)->assertSuccessful();
+
+        $movement = StockMovement::query()->where('source_type', 'goods_receipt')->where('source_id', $receipt['id'])->firstOrFail();
+        $this->assertSame(900.0, (float) $movement->total_value);
+
+        $bill = $this->postJson('/api/purchase/bills/from-goods-receipt/'.$receipt['id'], [], $this->headers)->assertCreated()->json('data');
+        $this->postBill($bill['id']);
+        $this->assertJournalDebit($bill['id'], $this->accounts['interim'], 900.0);
+    }
+
     public function test_direct_vendor_bill_with_tax_creates_correct_journal_including_tax_input(): void
     {
         $vendor = $this->createVendor();

@@ -10,6 +10,7 @@ use App\Modules\Purchase\Models\PurchaseOrderLine;
 use App\Modules\Purchase\Models\PurchaseReturn;
 use App\Modules\Purchase\Models\VendorBill;
 use App\Modules\Purchase\Services\PurchaseAccountResolverService;
+use App\Shared\Costing\NetUnitCost;
 
 class InventoryPurchaseIntegrationService
 {
@@ -44,7 +45,15 @@ class InventoryPurchaseIntegrationService
             if ($ln->purchase_order_line_id) {
                 $poLine = PurchaseOrderLine::query()->find($ln->purchase_order_line_id);
                 if ($poLine) {
-                    $unitCost = (float) $poLine->unit_price;
+                    // Setelah diskon, sama dengan nilai yang nanti ditagihkan; harga kotor membuat GRNI bersisa.
+                    $poLine->loadMissing('purchaseOrder.lines');
+                    $order = $poLine->purchaseOrder;
+                    $unitCost = NetUnitCost::of(
+                        (float) $poLine->subtotal_after_discount,
+                        (float) $poLine->quantity,
+                        (float) $order->lines->sum('subtotal_after_discount'),
+                        (float) $order->subtotal_after_discount,
+                    );
                 }
             }
             // GR dari Finlite Gudang tanpa PO membawa harga beli yang dicatat petugas gudang.
@@ -108,6 +117,7 @@ class InventoryPurchaseIntegrationService
             return $existing;
         }
 
+        $linesNetTotal = (float) $bill->lines->sum('subtotal_after_discount');
         $lines = [];
         foreach ($bill->lines as $ln) {
             if (! $ln->product_id || ! $ln->warehouse_id) {
@@ -123,7 +133,7 @@ class InventoryPurchaseIntegrationService
                 'warehouse_id' => (int) $ln->warehouse_id,
                 'unit_id' => (int) $ln->unit_id,
                 'quantity' => (float) $ln->quantity,
-                'unit_cost' => (float) ($ln->unit_price ?? 0),
+                'unit_cost' => NetUnitCost::of((float) $ln->subtotal_after_discount, (float) $ln->quantity, $linesNetTotal, (float) $bill->subtotal_after_discount),
                 'department_id' => $ln->department_id,
                 'project_id' => $ln->project_id,
                 'source_line_type' => 'vendor_bill_line',
