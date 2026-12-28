@@ -43,6 +43,21 @@ return Application::configure(basePath: dirname(__DIR__))
 
             $message = $e->getMessage();
             $errors = [];
+
+            // Dua pengguna menyimpan data yang sama pada saat bersamaan: bukan
+            // kerusakan server, jadi pesannya harus bisa ditindaklanjuti.
+            $state = (string) ($e->errorInfo[0] ?? $e->getCode());
+            if ($state === '23505') {
+                if (preg_match('/Key \\("?([a-z0-9_]+)"?\\)=/i', $message, $matches) === 1) {
+                    $errors[$matches[1]] = ['Sudah dipakai data lain.'];
+                }
+
+                return ApiResponseBuilder::error('DUPLICATE_DATA', 'Data dengan nomor atau kode yang sama sudah ada, mungkin baru saja disimpan pengguna lain. Ganti nomornya atau muat ulang halaman.', $errors, 422);
+            }
+            if (in_array($state, ['40P01', '40001', '55P03'], true)) {
+                return ApiResponseBuilder::error('CONCURRENT_UPDATE', 'Data ini sedang diproses pengguna lain. Coba lagi sebentar.', [], 409);
+            }
+
             $status = 500;
 
             if (str_contains($message, 'NOT NULL constraint failed:')) {

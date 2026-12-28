@@ -17,6 +17,7 @@ use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\TracksDocumentHistory;
 use App\Shared\TransactionLifecycle\TransactionDateGuardService;
 use App\Shared\TransactionLifecycle\TransactionDependents;
@@ -170,7 +171,9 @@ class CustomerDepositService
      */
     public function update(CustomerDeposit $deposit, array $data): CustomerDeposit
     {
-        return $this->withDocumentHistory($deposit, fn (): CustomerDeposit => $this->applyUpdate($deposit, $data));
+        return DocumentLock::run($deposit, function () use ($deposit, $data): CustomerDeposit {
+            return $this->withDocumentHistory($deposit, fn (): CustomerDeposit => $this->applyUpdate($deposit, $data));
+        });
     }
 
     private function applyUpdate(CustomerDeposit $deposit, array $data): CustomerDeposit
@@ -201,17 +204,17 @@ class CustomerDepositService
      */
     public function delete(CustomerDeposit $deposit, ?string $reason = null): void
     {
-        $this->changePolicy()->assertDocumentChange(
-            TransactionPolicyService::CHANGE_DELETE,
-            TransactionModule::SALES,
-            (string) $deposit->status,
-            $this->dependents($deposit),
-            $deposit->deposit_date?->toDateString(),
-        );
+        DocumentLock::run($deposit, function () use ($deposit, $reason): void {
+            $this->changePolicy()->assertDocumentChange(
+                TransactionPolicyService::CHANGE_DELETE,
+                TransactionModule::SALES,
+                (string) $deposit->status,
+                $this->dependents($deposit),
+                $deposit->deposit_date?->toDateString(),
+            );
 
-        $reason = trim((string) $reason);
+            $reason = trim((string) $reason);
 
-        DB::connection('tenant')->transaction(function () use ($deposit, $reason): void {
             if (in_array($deposit->status, ['draft'], true)) {
                 $this->auditSales($this->auditLogService, 'customer_deposit.deleted', 'sales', $deposit, 'deposit_number', ['reason' => $reason, 'permanent' => true]);
                 if (method_exists($deposit, 'lines')) {
@@ -281,13 +284,13 @@ class CustomerDepositService
 
     public function post(CustomerDeposit $deposit): CustomerDeposit
     {
-        if ($deposit->status === 'posted') {
-            throw ApiException::make('DOCUMENT_ALREADY_POSTED', 'Document has already been posted.', 422);
-        }
-        $this->guardDate((string) $deposit->deposit_date);
-        $this->ensureCashBankAccount((int) $deposit->cash_bank_account_id);
+        return DocumentLock::run($deposit, function () use ($deposit): CustomerDeposit {
+            if ($deposit->status === 'posted') {
+                throw ApiException::make('DOCUMENT_ALREADY_POSTED', 'Document has already been posted.', 422);
+            }
+            $this->guardDate((string) $deposit->deposit_date);
+            $this->ensureCashBankAccount((int) $deposit->cash_bank_account_id);
 
-        return DB::connection('tenant')->transaction(function () use ($deposit) {
             $journal = $this->journal($deposit, 'Customer deposit '.$deposit->deposit_number, [
                 ['account_id' => $deposit->cash_bank_account_id, 'description' => 'Cash/Bank', 'debit' => $deposit->amount, 'credit' => 0, 'line_order' => 1],
                 ['account_id' => $this->mapping('sales.customer_deposit'), 'description' => 'Customer Deposit', 'debit' => 0, 'credit' => $deposit->amount, 'line_order' => 2],
@@ -305,13 +308,13 @@ class CustomerDepositService
 
     public function void(CustomerDeposit $deposit, ?string $reason = null): CustomerDeposit
     {
-        if ($deposit->status === 'void') {
-            throw ApiException::make('CUSTOMER_DEPOSIT_ALREADY_VOID', 'Customer deposit already void.', 422);
-        }
-        $reason = $this->voidEffectService->requireReason($reason);
-        $this->guardDate((string) $deposit->deposit_date, 'void');
+        return DocumentLock::run($deposit, function () use ($deposit, $reason): CustomerDeposit {
+            if ($deposit->status === 'void') {
+                throw ApiException::make('CUSTOMER_DEPOSIT_ALREADY_VOID', 'Customer deposit already void.', 422);
+            }
+            $reason = $this->voidEffectService->requireReason($reason);
+            $this->guardDate((string) $deposit->deposit_date, 'void');
 
-        return DB::connection('tenant')->transaction(function () use ($deposit, $reason) {
             $journalIds = $this->voidEffectService->voidJournalsForSource('customer_deposit', (int) $deposit->id, $reason);
             $allocations = CustomerDepositAllocation::query()->where('customer_deposit_id', $deposit->id)->where('status', 'posted')->get();
             foreach ($allocations as $allocation) {
@@ -345,12 +348,12 @@ class CustomerDepositService
 
     public function refund(CustomerDeposit $deposit, float $amount, ?string $reason = null): CustomerDeposit
     {
-        if ($amount > (float) $deposit->remaining_amount) {
-            throw ApiException::make('REFUND_EXCEEDS_REMAINING_DEPOSIT', 'Refund exceeds remaining deposit.', 422);
-        }
-        $this->guardDate((string) $deposit->deposit_date);
+        return DocumentLock::run($deposit, function () use ($deposit, $amount, $reason): CustomerDeposit {
+            if ($amount > (float) $deposit->remaining_amount) {
+                throw ApiException::make('REFUND_EXCEEDS_REMAINING_DEPOSIT', 'Refund exceeds remaining deposit.', 422);
+            }
+            $this->guardDate((string) $deposit->deposit_date);
 
-        return DB::connection('tenant')->transaction(function () use ($deposit, $amount, $reason) {
             $journal = $this->journal($deposit, 'Refund customer deposit '.$deposit->deposit_number, [
                 ['account_id' => $this->mapping('sales.customer_deposit'), 'description' => 'Customer Deposit', 'debit' => $amount, 'credit' => 0, 'line_order' => 1],
                 ['account_id' => $deposit->cash_bank_account_id, 'description' => 'Cash/Bank', 'debit' => 0, 'credit' => $amount, 'line_order' => 2],

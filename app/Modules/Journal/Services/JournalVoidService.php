@@ -24,7 +24,7 @@ class JournalVoidService
     {
         $this->assertCanVoid($journal);
 
-        return DB::transaction(function () use ($journal, $reason, $userId) {
+        return DB::connection('tenant')->transaction(function () use ($journal, $reason, $userId) {
             $journal->status = 'void';
             $journal->void_reason = $reason;
             $journal->voided_by = $userId;

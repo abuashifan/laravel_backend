@@ -15,6 +15,7 @@ use App\Shared\Enums\SourceType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\TracksDocumentHistory;
 use App\Shared\TransactionLifecycle\TransactionModule;
 use App\Shared\TransactionLifecycle\TransactionPolicyService;
@@ -162,7 +163,9 @@ class StockAdjustmentService
      */
     public function update(StockAdjustment $adjustment, array $data): StockAdjustment
     {
-        return $this->withDocumentHistory($adjustment, fn (): StockAdjustment => $this->applyUpdate($adjustment, $data));
+        return DocumentLock::run($adjustment, function () use ($adjustment, $data): StockAdjustment {
+            return $this->withDocumentHistory($adjustment, fn (): StockAdjustment => $this->applyUpdate($adjustment, $data));
+        });
     }
 
     private function applyUpdate(StockAdjustment $adjustment, array $data): StockAdjustment
@@ -223,17 +226,17 @@ class StockAdjustmentService
      */
     public function delete(StockAdjustment $adjustment, ?string $reason = null): void
     {
-        $this->changePolicy()->assertDocumentChange(
-            TransactionPolicyService::CHANGE_DELETE,
-            TransactionModule::INVENTORY,
-            (string) $adjustment->status,
-            $this->dependents($adjustment),
-            $adjustment->adjustment_date?->toDateString(),
-        );
+        DocumentLock::run($adjustment, function () use ($adjustment, $reason): void {
+            $this->changePolicy()->assertDocumentChange(
+                TransactionPolicyService::CHANGE_DELETE,
+                TransactionModule::INVENTORY,
+                (string) $adjustment->status,
+                $this->dependents($adjustment),
+                $adjustment->adjustment_date?->toDateString(),
+            );
 
-        $reason = trim((string) $reason);
+            $reason = trim((string) $reason);
 
-        DB::connection('tenant')->transaction(function () use ($adjustment, $reason): void {
             if (in_array($adjustment->status, ['draft', 'approved'], true)) {
                 $adjustment->lines()->delete();
                 $adjustment->forceDelete();
@@ -266,50 +269,52 @@ class StockAdjustmentService
 
     public function approve(StockAdjustment $adjustment): StockAdjustment
     {
-        if ($adjustment->status !== 'draft') {
-            throw ApiException::make('INVALID_STOCK_ADJUSTMENT_STATUS', 'Invalid stock adjustment status transition.', 422);
-        }
+        return DocumentLock::run($adjustment, function () use ($adjustment): StockAdjustment {
+            if ($adjustment->status !== 'draft') {
+                throw ApiException::make('INVALID_STOCK_ADJUSTMENT_STATUS', 'Invalid stock adjustment status transition.', 422);
+            }
 
-        $adjustment->status = 'approved';
-        $adjustment->approved_by = auth()->id();
-        $adjustment->approved_at = now();
-        $adjustment->save();
+            $adjustment->status = 'approved';
+            $adjustment->approved_by = auth()->id();
+            $adjustment->approved_at = now();
+            $adjustment->save();
 
-        $this->auditLogService->logSuccess([
-            'event' => 'inventory.stock_adjustment_approved',
-            'module' => 'inventory',
-            'action' => 'stock_adjustment.approve',
-            'message' => 'Stock adjustment approved.',
-            'record_type' => 'stock_adjustment',
-            'record_id' => $adjustment->id,
-            'record_number' => $adjustment->adjustment_number,
-        ], tenant: true);
+            $this->auditLogService->logSuccess([
+                'event' => 'inventory.stock_adjustment_approved',
+                'module' => 'inventory',
+                'action' => 'stock_adjustment.approve',
+                'message' => 'Stock adjustment approved.',
+                'record_type' => 'stock_adjustment',
+                'record_id' => $adjustment->id,
+                'record_number' => $adjustment->adjustment_number,
+            ], tenant: true);
 
-        if ($this->shouldAutoPostAfterApproval()) {
-            return $this->post($adjustment->refresh()->load('lines'));
-        }
+            if ($this->shouldAutoPostAfterApproval()) {
+                return $this->post($adjustment->refresh()->load('lines'));
+            }
 
-        return $adjustment->refresh()->load('lines');
+            return $adjustment->refresh()->load('lines');
+        });
     }
 
     public function post(StockAdjustment $adjustment): StockAdjustment
     {
-        $requiresApproval = $this->approvalRequired();
-        $allowedStatuses = $requiresApproval ? ['approved'] : ['draft', 'approved'];
+        return DocumentLock::run($adjustment, function () use ($adjustment): StockAdjustment {
+            $requiresApproval = $this->approvalRequired();
+            $allowedStatuses = $requiresApproval ? ['approved'] : ['draft', 'approved'];
 
-        if (! in_array((string) $adjustment->status, $allowedStatuses, true)) {
-            throw ApiException::make('INVALID_STOCK_ADJUSTMENT_STATUS', 'Stock adjustment cannot be posted.', 422);
-        }
+            if (! in_array((string) $adjustment->status, $allowedStatuses, true)) {
+                throw ApiException::make('INVALID_STOCK_ADJUSTMENT_STATUS', 'Stock adjustment cannot be posted.', 422);
+            }
 
-        $adjustment->loadMissing('lines');
-        if ($adjustment->lines->contains(fn ($l) => (string) $l->adjustment_type === 'increase')) {
-            $this->assertMapping('inventory.adjustment_gain');
-        }
-        if ($adjustment->lines->contains(fn ($l) => (string) $l->adjustment_type !== 'increase')) {
-            $this->assertMapping('inventory.adjustment_loss');
-        }
+            $adjustment->loadMissing('lines');
+            if ($adjustment->lines->contains(fn ($l) => (string) $l->adjustment_type === 'increase')) {
+                $this->assertMapping('inventory.adjustment_gain');
+            }
+            if ($adjustment->lines->contains(fn ($l) => (string) $l->adjustment_type !== 'increase')) {
+                $this->assertMapping('inventory.adjustment_loss');
+            }
 
-        return DB::connection('tenant')->transaction(function () use ($adjustment) {
             $adjustment->loadMissing('lines');
             $this->movementValidation->validatePeriodNotLocked((string) $adjustment->adjustment_date);
 
@@ -373,17 +378,17 @@ class StockAdjustmentService
 
     public function void(StockAdjustment $adjustment, ?string $reason = null): StockAdjustment
     {
-        if ($adjustment->status === 'void') {
-            throw ApiException::make('STOCK_ADJUSTMENT_ALREADY_VOID', 'Stock adjustment already void.', 422);
-        }
+        return DocumentLock::run($adjustment, function () use ($adjustment, $reason): StockAdjustment {
+            if ($adjustment->status === 'void') {
+                throw ApiException::make('STOCK_ADJUSTMENT_ALREADY_VOID', 'Stock adjustment already void.', 422);
+            }
 
-        $reason = trim((string) $reason);
-        if ($reason === '') {
-            throw ApiException::make('VALIDATION_ERROR', 'Void reason is required.', 422, ['reason' => ['Void reason is required.']]);
-        }
-        $this->movementValidation->validatePeriodNotLocked((string) $adjustment->adjustment_date);
+            $reason = trim((string) $reason);
+            if ($reason === '') {
+                throw ApiException::make('VALIDATION_ERROR', 'Void reason is required.', 422, ['reason' => ['Void reason is required.']]);
+            }
+            $this->movementValidation->validatePeriodNotLocked((string) $adjustment->adjustment_date);
 
-        return DB::connection('tenant')->transaction(function () use ($adjustment, $reason) {
             if ($adjustment->status === 'posted') {
                 $this->reverseMovements($adjustment, $reason);
             }

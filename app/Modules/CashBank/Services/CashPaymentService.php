@@ -12,6 +12,7 @@ use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\TracksDocumentHistory;
 use App\Shared\TransactionLifecycle\TransactionDateGuardService;
 use App\Shared\TransactionLifecycle\TransactionDependents;
@@ -125,7 +126,7 @@ class CashPaymentService
 
     public function post(CashPayment $payment): CashPayment
     {
-        return DB::connection('tenant')->transaction(function () use ($payment) {
+        return DocumentLock::run($payment, function () use ($payment): CashPayment {
             $payment = $this->lockedPayment($payment);
             if ($payment->status === 'posted') {
                 return $payment;
@@ -156,9 +157,9 @@ class CashPaymentService
 
     public function void(CashPayment $payment, ?string $reason = null): CashPayment
     {
-        $reason = $this->voidEffectService->requireReason($reason);
+        return DocumentLock::run($payment, function () use ($payment, $reason): CashPayment {
+            $reason = $this->voidEffectService->requireReason($reason);
 
-        return DB::connection('tenant')->transaction(function () use ($payment, $reason) {
             $payment = $this->lockedPayment($payment);
             if ($payment->status === 'void') {
                 throw ApiException::make('CASH_PAYMENT_ALREADY_VOID', 'Cash payment already void.', 422);
@@ -187,9 +188,11 @@ class CashPaymentService
      */
     public function update(CashPayment $payment, array $data): CashPayment
     {
-        $this->assertEditableSource($payment);
+        return DocumentLock::run($payment, function () use ($payment, $data): CashPayment {
+            $this->assertEditableSource($payment);
 
-        return $this->withDocumentHistory($payment, fn (): CashPayment => $this->applyUpdate($payment, $data));
+            return $this->withDocumentHistory($payment, fn (): CashPayment => $this->applyUpdate($payment, $data));
+        });
     }
 
     private function applyUpdate(CashPayment $payment, array $data): CashPayment
@@ -225,18 +228,18 @@ class CashPaymentService
      */
     public function delete(CashPayment $payment, ?string $reason = null): void
     {
-        $this->assertEditableSource($payment);
-        $this->changePolicy()->assertDocumentChange(
-            TransactionPolicyService::CHANGE_DELETE,
-            TransactionModule::CASH_BANK,
-            (string) $payment->status,
-            $this->dependents($payment),
-            $payment->payment_date?->toDateString(),
-        );
+        DocumentLock::run($payment, function () use ($payment, $reason): void {
+            $this->assertEditableSource($payment);
+            $this->changePolicy()->assertDocumentChange(
+                TransactionPolicyService::CHANGE_DELETE,
+                TransactionModule::CASH_BANK,
+                (string) $payment->status,
+                $this->dependents($payment),
+                $payment->payment_date?->toDateString(),
+            );
 
-        $reason = trim((string) $reason);
+            $reason = trim((string) $reason);
 
-        DB::connection('tenant')->transaction(function () use ($payment, $reason): void {
             if ($payment->status === 'draft') {
                 $payment->lines()->delete();
                 $payment->forceDelete();

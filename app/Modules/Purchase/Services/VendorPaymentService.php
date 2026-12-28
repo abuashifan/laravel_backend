@@ -15,6 +15,7 @@ use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\TracksDocumentHistory;
 use App\Shared\TransactionLifecycle\TransactionDateGuardService;
 use App\Shared\TransactionLifecycle\TransactionDependents;
@@ -159,7 +160,9 @@ class VendorPaymentService
      */
     public function update(VendorPayment $payment, array $data): VendorPayment
     {
-        return $this->withDocumentHistory($payment, fn (): VendorPayment => $this->applyUpdate($payment, $data));
+        return DocumentLock::run($payment, function () use ($payment, $data): VendorPayment {
+            return $this->withDocumentHistory($payment, fn (): VendorPayment => $this->applyUpdate($payment, $data));
+        });
     }
 
     private function applyUpdate(VendorPayment $payment, array $data): VendorPayment
@@ -189,17 +192,17 @@ class VendorPaymentService
      */
     public function delete(VendorPayment $payment, ?string $reason = null): void
     {
-        $this->changePolicy()->assertDocumentChange(
-            TransactionPolicyService::CHANGE_DELETE,
-            TransactionModule::PURCHASE,
-            (string) $payment->status,
-            $this->dependents($payment),
-            $payment->payment_date?->toDateString(),
-        );
+        DocumentLock::run($payment, function () use ($payment, $reason): void {
+            $this->changePolicy()->assertDocumentChange(
+                TransactionPolicyService::CHANGE_DELETE,
+                TransactionModule::PURCHASE,
+                (string) $payment->status,
+                $this->dependents($payment),
+                $payment->payment_date?->toDateString(),
+            );
 
-        $reason = trim((string) $reason);
+            $reason = trim((string) $reason);
 
-        DB::connection('tenant')->transaction(function () use ($payment, $reason): void {
             if ($payment->status === 'draft') {
                 $this->auditPurchase($this->auditLogService, 'vendor_payment.deleted', $payment, 'payment_number', ['reason' => $reason, 'permanent' => true]);
                 $payment->lines()->delete();

@@ -15,6 +15,7 @@ use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\TransactionDependents;
 use App\Shared\TransactionLifecycle\TransactionModule;
 use App\Shared\TransactionLifecycle\TransactionPolicyService;
@@ -144,10 +145,10 @@ class SalesOrderService
 
     public function update(SalesOrder $order, array $data): SalesOrder
     {
-        $this->guardEditable($order);
-        app(BusinessReferenceValidator::class)->paymentTerm(isset($data['payment_term_id']) ? (int) $data['payment_term_id'] : null);
+        return DocumentLock::run($order, function () use ($order, $data): SalesOrder {
+            $this->guardEditable($order);
+            app(BusinessReferenceValidator::class)->paymentTerm(isset($data['payment_term_id']) ? (int) $data['payment_term_id'] : null);
 
-        return DB::connection('tenant')->transaction(function () use ($order, $data) {
             // Dicek ulang di dalam transaksi: dokumen turunan bisa saja dibuat sejak pengecekan pertama.
             $this->guardEditable($order);
             $lines = $this->normalizeLines((array) ($data['lines'] ?? $order->lines()->get()->toArray()), fn (array $line): array => ['quotation_line_id' => $line['quotation_line_id'] ?? null]);
@@ -164,43 +165,53 @@ class SalesOrderService
 
     public function createFromQuotation(SalesQuotation $quotation, array $overrides = []): SalesOrder
     {
-        if ($quotation->status === 'converted') {
-            throw ApiException::make('QUOTATION_ALREADY_CONVERTED', 'Quotation already converted.', 422);
-        }
-        $quotation->loadMissing('lines');
-        $order = $this->create(array_merge([
-            'order_date' => now()->toDateString(), 'customer_id' => $quotation->customer_id, 'customer_address' => $quotation->customer_address,
-            'quotation_id' => $quotation->id, 'quotation_number' => $quotation->quotation_number, 'salesperson_id' => $quotation->salesperson_id,
-            'currency_code' => $quotation->currency_code, 'exchange_rate' => $quotation->exchange_rate, 'is_taxable' => $quotation->is_taxable,
-            'tax_included' => $quotation->tax_included, 'header_discount_type' => $quotation->header_discount_type, 'header_discount_value' => $quotation->header_discount_value,
-            'source_type' => 'sales_quotation', 'source_id' => $quotation->id, 'source_number' => $quotation->quotation_number, 'source_revision' => $quotation->revision_no,
-            'lines' => $quotation->lines->map(fn ($line) => array_merge($line->only(['product_id', 'product_code', 'description', 'quantity', 'unit_id', 'unit_price', 'discount_type', 'discount_value', 'tax_id', 'tax_rate', 'warehouse_id', 'department_id', 'project_id', 'sort_order', 'metadata']), ['quotation_line_id' => $line->id, 'source_line_type' => 'sales_quotation_line', 'source_line_id' => $line->id]))->toArray(),
-        ], $overrides));
-        $this->quotationService->markConverted($quotation);
+        return DocumentLock::run($quotation, function () use ($quotation, $overrides): SalesOrder {
+            if ($quotation->status === 'converted') {
+                throw ApiException::make('QUOTATION_ALREADY_CONVERTED', 'Quotation already converted.', 422);
+            }
+            $quotation->loadMissing('lines');
+            $order = $this->create(array_merge([
+                'order_date' => now()->toDateString(), 'customer_id' => $quotation->customer_id, 'customer_address' => $quotation->customer_address,
+                'quotation_id' => $quotation->id, 'quotation_number' => $quotation->quotation_number, 'salesperson_id' => $quotation->salesperson_id,
+                'currency_code' => $quotation->currency_code, 'exchange_rate' => $quotation->exchange_rate, 'is_taxable' => $quotation->is_taxable,
+                'tax_included' => $quotation->tax_included, 'header_discount_type' => $quotation->header_discount_type, 'header_discount_value' => $quotation->header_discount_value,
+                'source_type' => 'sales_quotation', 'source_id' => $quotation->id, 'source_number' => $quotation->quotation_number, 'source_revision' => $quotation->revision_no,
+                'lines' => $quotation->lines->map(fn ($line) => array_merge($line->only(['product_id', 'product_code', 'description', 'quantity', 'unit_id', 'unit_price', 'discount_type', 'discount_value', 'tax_id', 'tax_rate', 'warehouse_id', 'department_id', 'project_id', 'sort_order', 'metadata']), ['quotation_line_id' => $line->id, 'source_line_type' => 'sales_quotation_line', 'source_line_id' => $line->id]))->toArray(),
+            ], $overrides));
+            $this->quotationService->markConverted($quotation);
 
-        return $order;
+            return $order;
+        });
     }
 
     public function approve(SalesOrder $order): SalesOrder
     {
-        return $this->transition($order, 'approved', 'approved_by', 'approved_at', ['draft']);
+        return DocumentLock::run($order, function () use ($order): SalesOrder {
+            return $this->transition($order, 'approved', 'approved_by', 'approved_at', ['draft']);
+        });
     }
 
     public function confirm(SalesOrder $order): SalesOrder
     {
-        return $this->transition($order, 'confirmed', 'confirmed_by', 'confirmed_at', ['draft', 'approved']);
+        return DocumentLock::run($order, function () use ($order): SalesOrder {
+            return $this->transition($order, 'confirmed', 'confirmed_by', 'confirmed_at', ['draft', 'approved']);
+        });
     }
 
     public function cancel(SalesOrder $order, ?string $reason = null): SalesOrder
     {
-        $order->cancel_reason = $reason;
+        return DocumentLock::run($order, function () use ($order, $reason): SalesOrder {
+            $order->cancel_reason = $reason;
 
-        return $this->transition($order, 'cancelled', 'cancelled_by', 'cancelled_at', ['draft', 'approved', 'confirmed']);
+            return $this->transition($order, 'cancelled', 'cancelled_by', 'cancelled_at', ['draft', 'approved', 'confirmed']);
+        });
     }
 
     public function close(SalesOrder $order): SalesOrder
     {
-        return $this->transition($order, 'closed', 'closed_by', 'closed_at', ['confirmed', 'delivered', 'invoiced']);
+        return DocumentLock::run($order, function () use ($order): SalesOrder {
+            return $this->transition($order, 'closed', 'closed_by', 'closed_at', ['confirmed', 'delivered', 'invoiced']);
+        });
     }
 
     public function refreshDeliveryStatus(SalesOrder $order): SalesOrder
@@ -270,18 +281,18 @@ class SalesOrderService
      */
     public function delete(SalesOrder $document, ?string $reason = null): void
     {
-        $this->changePolicy()->assertDocumentChange(
-            TransactionPolicyService::CHANGE_DELETE,
-            TransactionModule::SALES,
-            (string) $document->status,
-            $this->dependents($document),
-            null,
-            self::DELETABLE_IN_LOCK,
-        );
+        DocumentLock::run($document, function () use ($document, $reason): void {
+            $this->changePolicy()->assertDocumentChange(
+                TransactionPolicyService::CHANGE_DELETE,
+                TransactionModule::SALES,
+                (string) $document->status,
+                $this->dependents($document),
+                null,
+                self::DELETABLE_IN_LOCK,
+            );
 
-        $reason = trim((string) $reason);
+            $reason = trim((string) $reason);
 
-        DB::connection('tenant')->transaction(function () use ($document, $reason): void {
             $this->auditSales($this->auditLogService, 'sales_order.deleted', 'sales', $document, 'order_number', ['reason' => $reason, 'permanent' => true]);
             $document->lines()->delete();
             $document->delete();

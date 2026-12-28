@@ -8,7 +8,6 @@ use App\Shared\Models\DocumentNumberingSetting;
 use App\Shared\Models\DocumentNumberSequence;
 use App\Shared\Models\FiscalYear;
 use Carbon\Carbon;
-use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use RuntimeException;
@@ -43,9 +42,10 @@ class DocumentNumberService
         $prefix = (string) ($def['prefix'] ?? DocumentType::defaultPrefix($documentType) ?? strtoupper(substr($documentType, 0, 2)));
         $name = $def['name'] ?? null;
 
-        return DocumentNumberingSetting::query()->create([
+        return DocumentNumberingSetting::query()->createOrFirst([
             'company_id' => $company->id,
             'document_type' => $documentType,
+        ], [
             'name' => $name,
             'prefix' => $prefix,
             'format' => (string) config('document_numbers.default_format', '{PREFIX}-{YEAR}-{NUMBER}'),
@@ -222,17 +222,17 @@ class DocumentNumberService
             return $sequence;
         }
 
-        try {
-            DocumentNumberSequence::query()->create([
-                'company_id' => $company->id,
-                'document_type' => $documentType,
-                'fiscal_year_id' => $fiscalYear?->id,
-                'period_key' => $periodKey,
-                'last_number' => 0,
-            ]);
-        } catch (QueryException $e) {
-            // race condition: row already created
-        }
+        // Dua dokumen pertama di periode ini bisa datang bersamaan. insertOrIgnore dipakai karena di
+        // Postgres insert yang gagal membatalkan seluruh transaksi, jadi tidak bisa sekadar ditangkap.
+        DocumentNumberSequence::query()->insertOrIgnore([
+            'company_id' => $company->id,
+            'document_type' => $documentType,
+            'fiscal_year_id' => $fiscalYear?->id,
+            'period_key' => $periodKey,
+            'last_number' => 0,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
 
         $sequence = (clone $baseQuery)->lockForUpdate()->first();
         if (! $sequence) {

@@ -11,6 +11,7 @@ use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\TransactionDependents;
 use App\Shared\TransactionLifecycle\TransactionModule;
 use App\Shared\TransactionLifecycle\TransactionPolicyService;
@@ -106,11 +107,11 @@ class SalesQuotationService
 
     public function update(SalesQuotation $quotation, array $data): SalesQuotation
     {
-        if (in_array($quotation->status, ['cancelled', 'rejected', 'expired', 'converted'], true)) {
-            throw ApiException::make('SALES_QUOTATION_NOT_EDITABLE', 'Quotation status is not editable.', 422);
-        }
+        return DocumentLock::run($quotation, function () use ($quotation, $data): SalesQuotation {
+            if (in_array($quotation->status, ['cancelled', 'rejected', 'expired', 'converted'], true)) {
+                throw ApiException::make('SALES_QUOTATION_NOT_EDITABLE', 'Quotation status is not editable.', 422);
+            }
 
-        return DB::connection('tenant')->transaction(function () use ($quotation, $data) {
             $lines = $this->normalizeLines((array) ($data['lines'] ?? $quotation->lines()->get()->toArray()));
             $header = array_merge($quotation->toArray(), $data);
             $totals = $this->calculationService->calculateDocument($lines, $header);
@@ -133,35 +134,45 @@ class SalesQuotationService
 
     public function send(SalesQuotation $quotation): SalesQuotation
     {
-        return $this->transition($quotation, 'sent', 'sent_by', 'sent_at', ['draft']);
+        return DocumentLock::run($quotation, function () use ($quotation): SalesQuotation {
+            return $this->transition($quotation, 'sent', 'sent_by', 'sent_at', ['draft']);
+        });
     }
 
     public function approve(SalesQuotation $quotation): SalesQuotation
     {
-        return $this->transition($quotation, 'approved', 'approved_by', 'approved_at', ['draft', 'sent']);
+        return DocumentLock::run($quotation, function () use ($quotation): SalesQuotation {
+            return $this->transition($quotation, 'approved', 'approved_by', 'approved_at', ['draft', 'sent']);
+        });
     }
 
     public function accept(SalesQuotation $quotation): SalesQuotation
     {
-        return $this->transition($quotation, 'accepted', 'accepted_by', 'accepted_at', ['sent', 'approved']);
+        return DocumentLock::run($quotation, function () use ($quotation): SalesQuotation {
+            return $this->transition($quotation, 'accepted', 'accepted_by', 'accepted_at', ['sent', 'approved']);
+        });
     }
 
     public function reject(SalesQuotation $quotation, ?string $reason = null): SalesQuotation
     {
-        $quotation = $this->transition($quotation, 'rejected', 'rejected_by', 'rejected_at', ['sent', 'approved']);
-        if ($reason !== null) {
-            $quotation->internal_notes = trim($quotation->internal_notes."\n".$reason);
-            $quotation->save();
-        }
+        return DocumentLock::run($quotation, function () use ($quotation, $reason): SalesQuotation {
+            $quotation = $this->transition($quotation, 'rejected', 'rejected_by', 'rejected_at', ['sent', 'approved']);
+            if ($reason !== null) {
+                $quotation->internal_notes = trim($quotation->internal_notes."\n".$reason);
+                $quotation->save();
+            }
 
-        return $quotation->refresh();
+            return $quotation->refresh();
+        });
     }
 
     public function cancel(SalesQuotation $quotation, ?string $reason = null): SalesQuotation
     {
-        $quotation->cancel_reason = $reason;
+        return DocumentLock::run($quotation, function () use ($quotation, $reason): SalesQuotation {
+            $quotation->cancel_reason = $reason;
 
-        return $this->transition($quotation, 'cancelled', 'cancelled_by', 'cancelled_at', ['draft', 'sent', 'approved', 'accepted']);
+            return $this->transition($quotation, 'cancelled', 'cancelled_by', 'cancelled_at', ['draft', 'sent', 'approved', 'accepted']);
+        });
     }
 
     public function markConverted(SalesQuotation $quotation): SalesQuotation
@@ -194,18 +205,18 @@ class SalesQuotationService
      */
     public function delete(SalesQuotation $document, ?string $reason = null): void
     {
-        $this->changePolicy()->assertDocumentChange(
-            TransactionPolicyService::CHANGE_DELETE,
-            TransactionModule::SALES,
-            (string) $document->status,
-            $this->dependents($document),
-            null,
-            self::DELETABLE_IN_LOCK,
-        );
+        DocumentLock::run($document, function () use ($document, $reason): void {
+            $this->changePolicy()->assertDocumentChange(
+                TransactionPolicyService::CHANGE_DELETE,
+                TransactionModule::SALES,
+                (string) $document->status,
+                $this->dependents($document),
+                null,
+                self::DELETABLE_IN_LOCK,
+            );
 
-        $reason = trim((string) $reason);
+            $reason = trim((string) $reason);
 
-        DB::connection('tenant')->transaction(function () use ($document, $reason): void {
             $this->auditSales($this->auditLogService, 'sales_quotation.deleted', 'sales', $document, 'quotation_number', ['reason' => $reason, 'permanent' => true]);
             $document->lines()->delete();
             $document->delete();

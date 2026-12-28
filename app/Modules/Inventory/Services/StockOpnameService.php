@@ -16,6 +16,7 @@ use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
 use App\Shared\TransactionLifecycle\DocumentHistoryService;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\TransactionModule;
 use App\Shared\TransactionLifecycle\TransactionPolicyService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
@@ -108,11 +109,11 @@ class StockOpnameService
 
     public function generateLinesFromStockBalance(StockOpname $opname): StockOpname
     {
-        if ($opname->status !== 'draft') {
-            throw ApiException::make('STOCK_OPNAME_NOT_EDITABLE', 'Stock opname cannot generate lines in this status.', 422);
-        }
+        return DocumentLock::run($opname, function () use ($opname): StockOpname {
+            if ($opname->status !== 'draft') {
+                throw ApiException::make('STOCK_OPNAME_NOT_EDITABLE', 'Stock opname cannot generate lines in this status.', 422);
+            }
 
-        return DB::connection('tenant')->transaction(function () use ($opname) {
             $opname->lines()->delete();
 
             $balances = StockBalance::query()
@@ -186,26 +187,28 @@ class StockOpnameService
 
     public function markCounted(StockOpname $opname): StockOpname
     {
-        if (! in_array($opname->status, ['draft', 'counted'], true)) {
-            throw ApiException::make('INVALID_STOCK_OPNAME_STATUS', 'Stock opname cannot be marked counted.', 422);
-        }
+        return DocumentLock::run($opname, function () use ($opname): StockOpname {
+            if (! in_array($opname->status, ['draft', 'counted'], true)) {
+                throw ApiException::make('INVALID_STOCK_OPNAME_STATUS', 'Stock opname cannot be marked counted.', 422);
+            }
 
-        $opname->status = 'counted';
-        $opname->counted_by = auth()->id();
-        $opname->counted_at = now();
-        $opname->save();
+            $opname->status = 'counted';
+            $opname->counted_by = auth()->id();
+            $opname->counted_at = now();
+            $opname->save();
 
-        $this->auditLogService->logSuccess([
-            'event' => 'inventory.stock_opname_counted',
-            'module' => 'inventory',
-            'action' => 'stock_opname.counted',
-            'message' => 'Stock opname marked as counted.',
-            'record_type' => 'stock_opname',
-            'record_id' => $opname->id,
-            'record_number' => $opname->opname_number,
-        ], tenant: true);
+            $this->auditLogService->logSuccess([
+                'event' => 'inventory.stock_opname_counted',
+                'module' => 'inventory',
+                'action' => 'stock_opname.counted',
+                'message' => 'Stock opname marked as counted.',
+                'record_type' => 'stock_opname',
+                'record_id' => $opname->id,
+                'record_number' => $opname->opname_number,
+            ], tenant: true);
 
-        return $opname->refresh()->load('lines');
+            return $opname->refresh()->load('lines');
+        });
     }
 
     /**
@@ -215,20 +218,20 @@ class StockOpnameService
      */
     public function reopen(StockOpname $opname): StockOpname
     {
-        $this->changePolicy()->assertDocumentChange(
-            TransactionPolicyService::CHANGE_EDIT,
-            TransactionModule::INVENTORY,
-            (string) $opname->status,
-            $this->dependents($opname),
-            $opname->opname_date?->toDateString(),
-            ['draft', 'counted'],
-        );
+        return DocumentLock::run($opname, function () use ($opname): StockOpname {
+            $this->changePolicy()->assertDocumentChange(
+                TransactionPolicyService::CHANGE_EDIT,
+                TransactionModule::INVENTORY,
+                (string) $opname->status,
+                $this->dependents($opname),
+                $opname->opname_date?->toDateString(),
+                ['draft', 'counted'],
+            );
 
-        if ($opname->status !== 'finalized') {
-            return $opname->refresh()->load('lines');
-        }
+            if ($opname->status !== 'finalized') {
+                return $opname->refresh()->load('lines');
+            }
 
-        return DB::connection('tenant')->transaction(function () use ($opname) {
             $this->movementValidation->validatePeriodNotLocked((string) $opname->opname_date);
             // Isi versi final disimpan dulu; riwayat edit dicatat saat opname
             // difinalisasi ulang, membandingkan versi lama dengan hitungan baru.
@@ -264,18 +267,18 @@ class StockOpnameService
      */
     public function delete(StockOpname $opname, ?string $reason = null): void
     {
-        $this->changePolicy()->assertDocumentChange(
-            TransactionPolicyService::CHANGE_DELETE,
-            TransactionModule::INVENTORY,
-            (string) $opname->status,
-            $this->dependents($opname),
-            $opname->opname_date?->toDateString(),
-            ['draft', 'counted'],
-        );
+        DocumentLock::run($opname, function () use ($opname, $reason): void {
+            $this->changePolicy()->assertDocumentChange(
+                TransactionPolicyService::CHANGE_DELETE,
+                TransactionModule::INVENTORY,
+                (string) $opname->status,
+                $this->dependents($opname),
+                $opname->opname_date?->toDateString(),
+                ['draft', 'counted'],
+            );
 
-        $reason = trim((string) $reason);
+            $reason = trim((string) $reason);
 
-        DB::connection('tenant')->transaction(function () use ($opname, $reason): void {
             if (in_array($opname->status, ['draft', 'counted'], true)) {
                 $opname->lines()->delete();
                 $opname->forceDelete();
@@ -308,11 +311,11 @@ class StockOpnameService
 
     public function finalize(StockOpname $opname): StockOpname
     {
-        if ($opname->status !== 'counted') {
-            throw ApiException::make('INVALID_STOCK_OPNAME_STATUS', 'Stock opname cannot be finalized.', 422);
-        }
+        return DocumentLock::run($opname, function () use ($opname): StockOpname {
+            if ($opname->status !== 'counted') {
+                throw ApiException::make('INVALID_STOCK_OPNAME_STATUS', 'Stock opname cannot be finalized.', 422);
+            }
 
-        return DB::connection('tenant')->transaction(function () use ($opname) {
             $opname->loadMissing('lines');
             $this->movementValidation->validatePeriodNotLocked((string) $opname->opname_date);
 
@@ -364,16 +367,16 @@ class StockOpnameService
 
     public function void(StockOpname $opname, ?string $reason = null): StockOpname
     {
-        if ($opname->status === 'void') {
-            return $opname;
-        }
-        $reason = trim((string) $reason);
-        if ($reason === '') {
-            throw ApiException::make('VALIDATION_ERROR', 'Void reason is required.', 422, ['reason' => ['Void reason is required.']]);
-        }
-        $this->movementValidation->validatePeriodNotLocked((string) $opname->opname_date);
+        return DocumentLock::run($opname, function () use ($opname, $reason): StockOpname {
+            if ($opname->status === 'void') {
+                return $opname;
+            }
+            $reason = trim((string) $reason);
+            if ($reason === '') {
+                throw ApiException::make('VALIDATION_ERROR', 'Void reason is required.', 422, ['reason' => ['Void reason is required.']]);
+            }
+            $this->movementValidation->validatePeriodNotLocked((string) $opname->opname_date);
 
-        return DB::connection('tenant')->transaction(function () use ($opname, $reason) {
             if ($opname->status === 'finalized') {
                 $this->reverseMovements($opname, $reason);
             }

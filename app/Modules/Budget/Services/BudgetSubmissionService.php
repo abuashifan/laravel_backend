@@ -15,6 +15,7 @@ use App\Shared\Audit\AuditEvent;
 use App\Shared\Audit\AuditLogService;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
@@ -129,51 +130,53 @@ class BudgetSubmissionService
 
     public function create(BudgetPeriod $period, array $data): BudgetSubmission
     {
-        $companyId = $this->tenantContext->companyId();
-        $departmentId = isset($data['department_id']) ? (int) $data['department_id'] : null;
+        return DocumentLock::run($period, function () use ($period, $data): BudgetSubmission {
+            $companyId = $this->tenantContext->companyId();
+            $departmentId = isset($data['department_id']) ? (int) $data['department_id'] : null;
 
-        $existing = BudgetSubmission::query()
-            ->forCompany($companyId)
-            ->where('budget_period_id', $period->id)
-            // `where('department_id', null)` menghasilkan `= NULL` yang tidak pernah
-            // cocok, jadi anggaran tingkat perusahaan harus dicocokkan eksplisit —
-            // tanpa ini dua anggaran perusahaan bisa dibuat untuk periode yang sama.
-            ->when(
-                $departmentId === null,
-                fn ($q) => $q->whereNull('department_id'),
-                fn ($q) => $q->where('department_id', $departmentId),
-            )
-            // Versi yang sudah digantikan tidak menghalangi pembuatan berikutnya.
-            ->where('status', '!=', 'superseded')
-            ->whereNull('deleted_at')
-            ->first();
+            $existing = BudgetSubmission::query()
+                ->forCompany($companyId)
+                ->where('budget_period_id', $period->id)
+                // `where('department_id', null)` menghasilkan `= NULL` yang tidak pernah
+                // cocok, jadi anggaran tingkat perusahaan harus dicocokkan eksplisit —
+                // tanpa ini dua anggaran perusahaan bisa dibuat untuk periode yang sama.
+                ->when(
+                    $departmentId === null,
+                    fn ($q) => $q->whereNull('department_id'),
+                    fn ($q) => $q->where('department_id', $departmentId),
+                )
+                // Versi yang sudah digantikan tidak menghalangi pembuatan berikutnya.
+                ->where('status', '!=', 'superseded')
+                ->whereNull('deleted_at')
+                ->first();
 
-        if ($existing) {
-            throw ApiException::make(
-                ApiErrorCode::VALIDATION_ERROR,
-                $departmentId === null
-                    ? 'A company-level submission already exists for this period.'
-                    : 'A submission already exists for this department in this period.',
-                422
-            );
-        }
+            if ($existing) {
+                throw ApiException::make(
+                    ApiErrorCode::VALIDATION_ERROR,
+                    $departmentId === null
+                        ? 'A company-level submission already exists for this period.'
+                        : 'A submission already exists for this department in this period.',
+                    422
+                );
+            }
 
-        return DB::transaction(function () use ($period, $data, $companyId, $departmentId) {
-            $submission = BudgetSubmission::query()->create([
-                'company_id' => $companyId,
-                'budget_period_id' => $period->id,
-                'department_id' => $departmentId,
-                'status' => 'draft',
-                'revision_number' => 1,
-                'version_no' => 1,
-                'is_active' => false,
-                'notes' => $data['notes'] ?? null,
-                'created_by' => auth()->id(),
-            ]);
+            return DB::connection('tenant')->transaction(function () use ($period, $data, $companyId, $departmentId) {
+                $submission = BudgetSubmission::query()->create([
+                    'company_id' => $companyId,
+                    'budget_period_id' => $period->id,
+                    'department_id' => $departmentId,
+                    'status' => 'draft',
+                    'revision_number' => 1,
+                    'version_no' => 1,
+                    'is_active' => false,
+                    'notes' => $data['notes'] ?? null,
+                    'created_by' => auth()->id(),
+                ]);
 
-            $this->audit(AuditEvent::BUDGET_SUBMISSION_CREATED, $submission);
+                $this->audit(AuditEvent::BUDGET_SUBMISSION_CREATED, $submission);
 
-            return $submission;
+                return $submission;
+            });
         });
     }
 
@@ -189,42 +192,46 @@ class BudgetSubmissionService
 
     public function update(BudgetSubmission $submission, array $data): BudgetSubmission
     {
-        $this->assertEditable($submission);
+        return DocumentLock::run($submission, function () use ($submission, $data): BudgetSubmission {
+            $this->assertEditable($submission);
 
-        $submission->update([
-            'notes' => $data['notes'] ?? $submission->notes,
-        ]);
+            $submission->update([
+                'notes' => $data['notes'] ?? $submission->notes,
+            ]);
 
-        $this->audit(AuditEvent::BUDGET_SUBMISSION_UPDATED, $submission);
+            $this->audit(AuditEvent::BUDGET_SUBMISSION_UPDATED, $submission);
 
-        return $submission->refresh();
+            return $submission->refresh();
+        });
     }
 
     public function updateLines(BudgetSubmission $submission, array $lines): BudgetSubmission
     {
-        $this->assertEditable($submission);
+        return DocumentLock::run($submission, function () use ($submission, $lines): BudgetSubmission {
+            $this->assertEditable($submission);
 
-        $normalized = $this->normalizeLines($submission, $lines);
-        $this->validateLinesUnique($normalized);
+            $normalized = $this->normalizeLines($submission, $lines);
+            $this->validateLinesUnique($normalized);
 
-        return DB::transaction(function () use ($submission, $normalized) {
-            $submission->lines()->delete();
+            return DB::connection('tenant')->transaction(function () use ($submission, $normalized) {
+                $submission->lines()->delete();
 
-            $now = now();
-            $toInsert = array_map(fn ($line) => $line + [
-                'budget_submission_id' => $submission->id,
-                'created_at' => $now,
-                'updated_at' => $now,
-            ], $normalized);
+                $now = now();
+                $toInsert = array_map(fn ($line) => $line + [
+                    'budget_submission_id' => $submission->id,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ], $normalized);
 
-            BudgetLine::query()->insert($toInsert);
+                BudgetLine::query()->insert($toInsert);
 
-            $this->audit(AuditEvent::BUDGET_SUBMISSION_LINES_UPDATED, $submission, [
-                'line_count' => count($toInsert),
-                'total_amount' => number_format(array_sum(array_map(fn ($l) => (float) $l['amount'], $toInsert)), 2, '.', ''),
-            ]);
+                $this->audit(AuditEvent::BUDGET_SUBMISSION_LINES_UPDATED, $submission, [
+                    'line_count' => count($toInsert),
+                    'total_amount' => number_format(array_sum(array_map(fn ($l) => (float) $l['amount'], $toInsert)), 2, '.', ''),
+                ]);
 
-            return $submission->load('lines.account', 'lines.department', 'lines.project');
+                return $submission->load('lines.account', 'lines.department', 'lines.project');
+            });
         });
     }
 
@@ -307,73 +314,79 @@ class BudgetSubmissionService
 
     public function submit(BudgetSubmission $submission): BudgetSubmission
     {
-        $this->assertEditable($submission);
+        return DocumentLock::run($submission, function () use ($submission): BudgetSubmission {
+            $this->assertEditable($submission);
 
-        $company = $this->tenantContext->company();
-        $workflow = $this->companySettingService->getOrCreateAccountingSetting($company);
-        $autoPost = $workflow->transaction_workflow_mode === 'simple_auto_post' && (bool) $workflow->auto_post_transactions;
+            $company = $this->tenantContext->company();
+            $workflow = $this->companySettingService->getOrCreateAccountingSetting($company);
+            $autoPost = $workflow->transaction_workflow_mode === 'simple_auto_post' && (bool) $workflow->auto_post_transactions;
 
-        return DB::transaction(function () use ($submission, $autoPost) {
-            $userId = auth()->id();
-            $now = now();
+            return DB::connection('tenant')->transaction(function () use ($submission, $autoPost) {
+                $userId = auth()->id();
+                $now = now();
 
-            if ($autoPost) {
-                $submission->update([
-                    'status' => 'approved',
-                    'submitted_by_id' => $userId,
-                    'submitted_at' => $now,
-                    'approved_by_finance_id' => $userId,
-                    'approved_by_finance_at' => $now,
-                ]);
-                $this->markActiveVersion($submission);
-                $this->audit(AuditEvent::BUDGET_SUBMISSION_APPROVED, $submission, ['auto_post' => true]);
-            } else {
-                $submission->update([
-                    'status' => 'submitted',
-                    'submitted_by_id' => $userId,
-                    'submitted_at' => $now,
-                ]);
-            }
+                if ($autoPost) {
+                    $submission->update([
+                        'status' => 'approved',
+                        'submitted_by_id' => $userId,
+                        'submitted_at' => $now,
+                        'approved_by_finance_id' => $userId,
+                        'approved_by_finance_at' => $now,
+                    ]);
+                    $this->markActiveVersion($submission);
+                    $this->audit(AuditEvent::BUDGET_SUBMISSION_APPROVED, $submission, ['auto_post' => true]);
+                } else {
+                    $submission->update([
+                        'status' => 'submitted',
+                        'submitted_by_id' => $userId,
+                        'submitted_at' => $now,
+                    ]);
+                }
 
-            $this->audit(AuditEvent::BUDGET_SUBMISSION_SUBMITTED, $submission);
+                $this->audit(AuditEvent::BUDGET_SUBMISSION_SUBMITTED, $submission);
 
-            return $submission->refresh();
+                return $submission->refresh();
+            });
         });
     }
 
     public function approveHead(BudgetSubmission $submission): BudgetSubmission
     {
-        if ($submission->status !== 'submitted') {
-            throw ApiException::make(ApiErrorCode::VALIDATION_ERROR, 'Submission must be in submitted status to approve as head.', 422);
-        }
+        return DocumentLock::run($submission, function () use ($submission): BudgetSubmission {
+            if ($submission->status !== 'submitted') {
+                throw ApiException::make(ApiErrorCode::VALIDATION_ERROR, 'Submission must be in submitted status to approve as head.', 422);
+            }
 
-        $submission->update([
-            'status' => 'approved_by_head',
-            'approved_by_head_id' => auth()->id(),
-            'approved_by_head_at' => now(),
-        ]);
+            $submission->update([
+                'status' => 'approved_by_head',
+                'approved_by_head_id' => auth()->id(),
+                'approved_by_head_at' => now(),
+            ]);
 
-        $this->audit(AuditEvent::BUDGET_SUBMISSION_APPROVED_HEAD, $submission);
+            $this->audit(AuditEvent::BUDGET_SUBMISSION_APPROVED_HEAD, $submission);
 
-        return $submission->refresh();
+            return $submission->refresh();
+        });
     }
 
     public function approveFinance(BudgetSubmission $submission): BudgetSubmission
     {
-        if ($submission->status !== 'approved_by_head') {
-            throw ApiException::make(ApiErrorCode::VALIDATION_ERROR, 'Submission must be approved by head first.', 422);
-        }
+        return DocumentLock::run($submission, function () use ($submission): BudgetSubmission {
+            if ($submission->status !== 'approved_by_head') {
+                throw ApiException::make(ApiErrorCode::VALIDATION_ERROR, 'Submission must be approved by head first.', 422);
+            }
 
-        $submission->update([
-            'status' => 'approved',
-            'approved_by_finance_id' => auth()->id(),
-            'approved_by_finance_at' => now(),
-        ]);
+            $submission->update([
+                'status' => 'approved',
+                'approved_by_finance_id' => auth()->id(),
+                'approved_by_finance_at' => now(),
+            ]);
 
-        $this->markActiveVersion($submission);
-        $this->audit(AuditEvent::BUDGET_SUBMISSION_APPROVED, $submission);
+            $this->markActiveVersion($submission);
+            $this->audit(AuditEvent::BUDGET_SUBMISSION_APPROVED, $submission);
 
-        return $submission->refresh();
+            return $submission->refresh();
+        });
     }
 
     /**
@@ -405,30 +418,32 @@ class BudgetSubmissionService
 
     public function reject(BudgetSubmission $submission, string $rejectionNote): BudgetSubmission
     {
-        $allowedStatuses = ['submitted', 'approved_by_head'];
-        if (! in_array($submission->status, $allowedStatuses, true)) {
-            throw ApiException::make(ApiErrorCode::VALIDATION_ERROR, 'Submission cannot be rejected from its current status.', 422);
-        }
+        return DocumentLock::run($submission, function () use ($submission, $rejectionNote): BudgetSubmission {
+            $allowedStatuses = ['submitted', 'approved_by_head'];
+            if (! in_array($submission->status, $allowedStatuses, true)) {
+                throw ApiException::make(ApiErrorCode::VALIDATION_ERROR, 'Submission cannot be rejected from its current status.', 422);
+            }
 
-        $submission->update([
-            'status' => 'draft',
-            'revision_number' => $submission->revision_number + 1,
-            'rejected_by_id' => auth()->id(),
-            'rejected_at' => now(),
-            'rejection_note' => $rejectionNote,
-            // Reset approval fields
-            'approved_by_head_id' => null,
-            'approved_by_head_at' => null,
-            'approved_by_finance_id' => null,
-            'approved_by_finance_at' => null,
-        ]);
+            $submission->update([
+                'status' => 'draft',
+                'revision_number' => $submission->revision_number + 1,
+                'rejected_by_id' => auth()->id(),
+                'rejected_at' => now(),
+                'rejection_note' => $rejectionNote,
+                // Reset approval fields
+                'approved_by_head_id' => null,
+                'approved_by_head_at' => null,
+                'approved_by_finance_id' => null,
+                'approved_by_finance_at' => null,
+            ]);
 
-        $this->audit(AuditEvent::BUDGET_SUBMISSION_REJECTED, $submission, [
-            'rejection_note' => $rejectionNote,
-            'revision_number' => $submission->revision_number,
-        ]);
+            $this->audit(AuditEvent::BUDGET_SUBMISSION_REJECTED, $submission, [
+                'rejection_note' => $rejectionNote,
+                'revision_number' => $submission->revision_number,
+            ]);
 
-        return $submission->refresh();
+            return $submission->refresh();
+        });
     }
 
     private function assertEditable(BudgetSubmission $submission): void

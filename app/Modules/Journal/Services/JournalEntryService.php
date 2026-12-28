@@ -12,6 +12,7 @@ use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Models\User;
 use App\Shared\Tenant\TenantContext;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\TransactionDependents;
 use App\Shared\TransactionLifecycle\TransactionModule;
 use App\Shared\TransactionLifecycle\TransactionPolicyResult;
@@ -212,7 +213,7 @@ class JournalEntryService
             && $workflow->transaction_workflow_mode === 'simple_auto_post'
             && (bool) $workflow->auto_post_transactions;
 
-        return DB::transaction(function () use ($data, $lines, $journalNumber, $journalDate, $userId, $shouldAutoPost) {
+        return DB::connection('tenant')->transaction(function () use ($data, $lines, $journalNumber, $journalDate, $userId, $shouldAutoPost) {
             $journal = JournalEntry::query()->create([
                 'journal_number' => $journalNumber,
                 'journal_date' => $journalDate,
@@ -252,43 +253,43 @@ class JournalEntryService
 
     public function updateManual(JournalEntry $journal, array $data): JournalEntry
     {
-        if ($journal->isSystemGenerated()) {
-            throw ApiException::make(ApiErrorCode::SYSTEM_GENERATED_READ_ONLY, 'System-generated journal cannot be edited directly.', 422);
-        }
+        return DocumentLock::run($journal, function () use ($journal, $data): JournalEntry {
+            if ($journal->isSystemGenerated()) {
+                throw ApiException::make(ApiErrorCode::SYSTEM_GENERATED_READ_ONLY, 'System-generated journal cannot be edited directly.', 422);
+            }
 
-        $policy = $this->policyService->canEdit(TransactionModule::JOURNAL, $journal);
-        if ($policy->denied()) {
-            $this->throwFromPolicy($policy);
-        }
+            $policy = $this->policyService->canEdit(TransactionModule::JOURNAL, $journal);
+            if ($policy->denied()) {
+                $this->throwFromPolicy($policy);
+            }
 
-        if ($journal->isVoided()) {
-            throw ApiException::make(ApiErrorCode::TRANSACTION_ALREADY_VOID, 'Journal is void and cannot be edited.', 422);
-        }
+            if ($journal->isVoided()) {
+                throw ApiException::make(ApiErrorCode::TRANSACTION_ALREADY_VOID, 'Journal is void and cannot be edited.', 422);
+            }
 
-        $this->policyService->assertDocumentChange(
-            TransactionPolicyService::CHANGE_EDIT,
-            TransactionModule::JOURNAL,
-            (string) $journal->status,
-            $this->dependents($journal),
-            $journal->journal_date?->toDateString(),
-        );
+            $this->policyService->assertDocumentChange(
+                TransactionPolicyService::CHANGE_EDIT,
+                TransactionModule::JOURNAL,
+                (string) $journal->status,
+                $this->dependents($journal),
+                $journal->journal_date?->toDateString(),
+            );
 
-        $lines = $this->normalizer->normalize((array) ($data['lines'] ?? []));
-        $validation = $this->validator->validateLines($lines, requireActiveAccounts: true);
-        if (! $validation['valid']) {
-            throw ApiException::make(ApiErrorCode::VALIDATION_ERROR, 'Journal validation failed.', 422, (array) ($validation['errors'] ?? []), [
-                'totals' => $validation['totals'] ?? null,
-            ]);
-        }
-        $controlValidation = $this->validator->validateNoControlAccounts($lines);
-        if (! $controlValidation['valid']) {
-            throw ApiException::make(ApiErrorCode::VALIDATION_ERROR, 'Manual journal cannot use protected control accounts.', 422, (array) ($controlValidation['errors'] ?? []));
-        }
+            $lines = $this->normalizer->normalize((array) ($data['lines'] ?? []));
+            $validation = $this->validator->validateLines($lines, requireActiveAccounts: true);
+            if (! $validation['valid']) {
+                throw ApiException::make(ApiErrorCode::VALIDATION_ERROR, 'Journal validation failed.', 422, (array) ($validation['errors'] ?? []), [
+                    'totals' => $validation['totals'] ?? null,
+                ]);
+            }
+            $controlValidation = $this->validator->validateNoControlAccounts($lines);
+            if (! $controlValidation['valid']) {
+                throw ApiException::make(ApiErrorCode::VALIDATION_ERROR, 'Manual journal cannot use protected control accounts.', 422, (array) ($controlValidation['errors'] ?? []));
+            }
 
-        $userId = auth()->id();
-        $oldSnapshot = $this->snapshotForRevision($journal);
+            $userId = auth()->id();
+            $oldSnapshot = $this->snapshotForRevision($journal);
 
-        return DB::transaction(function () use ($journal, $data, $lines, $userId, $oldSnapshot) {
             $revisionFrom = $journal->currentRevision();
             $journal->incrementRevision();
 
@@ -334,97 +335,103 @@ class JournalEntryService
 
     public function approve(JournalEntry $journal, ?int $userId = null): JournalEntry
     {
-        $userId ??= auth()->id();
+        return DocumentLock::run($journal, function () use ($journal, $userId): JournalEntry {
+            $userId ??= auth()->id();
 
-        $policy = $this->policyService->canApprove(TransactionModule::JOURNAL, $journal);
-        if ($policy->denied()) {
-            $this->throwFromPolicy($policy);
-        }
+            $policy = $this->policyService->canApprove(TransactionModule::JOURNAL, $journal);
+            if ($policy->denied()) {
+                $this->throwFromPolicy($policy);
+            }
 
-        if ($journal->isVoided()) {
-            throw ApiException::make(ApiErrorCode::TRANSACTION_ALREADY_VOID, 'Journal is void and cannot be approved.', 422);
-        }
+            if ($journal->isVoided()) {
+                throw ApiException::make(ApiErrorCode::TRANSACTION_ALREADY_VOID, 'Journal is void and cannot be approved.', 422);
+            }
 
-        if ($journal->isApproved() || $journal->isPosted()) {
-            return $journal;
-        }
+            if ($journal->isApproved() || $journal->isPosted()) {
+                return $journal;
+            }
 
-        $lines = $journal->lines()->get()->toArray();
-        $validation = $this->validator->validateLines($this->mapLinesForValidation($lines), requireActiveAccounts: false);
-        if (! $validation['valid']) {
-            throw ApiException::make(ApiErrorCode::VALIDATION_ERROR, 'Journal must be balanced before approval.', 422, (array) ($validation['errors'] ?? []));
-        }
+            $lines = $journal->lines()->get()->toArray();
+            $validation = $this->validator->validateLines($this->mapLinesForValidation($lines), requireActiveAccounts: false);
+            if (! $validation['valid']) {
+                throw ApiException::make(ApiErrorCode::VALIDATION_ERROR, 'Journal must be balanced before approval.', 422, (array) ($validation['errors'] ?? []));
+            }
 
-        $journal->status = 'approved';
-        $journal->approved_by = $userId;
-        $journal->approved_at = now();
-        $journal->save();
+            $journal->status = 'approved';
+            $journal->approved_by = $userId;
+            $journal->approved_at = now();
+            $journal->save();
 
-        $this->audit('journal.approved', $journal->refresh(), $userId);
+            $this->audit('journal.approved', $journal->refresh(), $userId);
 
-        return $journal->refresh();
+            return $journal->refresh();
+        });
     }
 
     public function post(JournalEntry $journal, ?int $userId = null): JournalEntry
     {
-        $userId ??= auth()->id();
+        return DocumentLock::run($journal, function () use ($journal, $userId): JournalEntry {
+            $userId ??= auth()->id();
 
-        $policy = $this->policyService->canPost(TransactionModule::JOURNAL, $journal);
-        if ($policy->denied()) {
-            $this->throwFromPolicy($policy);
-        }
-
-        $company = $this->tenantContext->company();
-        if ($company) {
-            $workflow = $this->companySettingService->getOrCreateAccountingSetting($company);
-            if ($workflow->transaction_workflow_mode === 'draft_approve_post' && ! $journal->isApproved()) {
-                throw ApiException::make(ApiErrorCode::JOURNAL_REQUIRES_APPROVAL, 'Journal must be approved before posting.', 422);
+            $policy = $this->policyService->canPost(TransactionModule::JOURNAL, $journal);
+            if ($policy->denied()) {
+                $this->throwFromPolicy($policy);
             }
-        }
 
-        $journal = $this->postingService->post($journal, $userId);
-        $this->audit('journal.posted', $journal, $userId);
+            $company = $this->tenantContext->company();
+            if ($company) {
+                $workflow = $this->companySettingService->getOrCreateAccountingSetting($company);
+                if ($workflow->transaction_workflow_mode === 'draft_approve_post' && ! $journal->isApproved()) {
+                    throw ApiException::make(ApiErrorCode::JOURNAL_REQUIRES_APPROVAL, 'Journal must be approved before posting.', 422);
+                }
+            }
 
-        return $journal;
+            $journal = $this->postingService->post($journal, $userId);
+            $this->audit('journal.posted', $journal, $userId);
+
+            return $journal;
+        });
     }
 
     public function void(JournalEntry $journal, string $reason, ?int $userId = null): JournalEntry
     {
-        $userId ??= auth()->id();
+        return DocumentLock::run($journal, function () use ($journal, $reason, $userId): JournalEntry {
+            $userId ??= auth()->id();
 
-        $policy = $this->policyService->canVoid(TransactionModule::JOURNAL, $journal);
-        if ($policy->denied()) {
-            $this->throwFromPolicy($policy);
-        }
-
-        $company = $this->tenantContext->company();
-        if ($company) {
-            $workflow = $this->companySettingService->getOrCreateAccountingSetting($company);
-            if ((bool) $workflow->require_void_reason && trim($reason) === '') {
-                throw ApiException::make(ApiErrorCode::VALIDATION_ERROR, 'Void reason is required.', 422, [
-                    'reason' => ['Void reason is required.'],
-                ]);
+            $policy = $this->policyService->canVoid(TransactionModule::JOURNAL, $journal);
+            if ($policy->denied()) {
+                $this->throwFromPolicy($policy);
             }
-        }
 
-        $oldSnapshot = $this->snapshotForRevision($journal);
+            $company = $this->tenantContext->company();
+            if ($company) {
+                $workflow = $this->companySettingService->getOrCreateAccountingSetting($company);
+                if ((bool) $workflow->require_void_reason && trim($reason) === '') {
+                    throw ApiException::make(ApiErrorCode::VALIDATION_ERROR, 'Void reason is required.', 422, [
+                        'reason' => ['Void reason is required.'],
+                    ]);
+                }
+            }
 
-        $journal = $this->voidService->void($journal, $reason, $userId);
+            $oldSnapshot = $this->snapshotForRevision($journal);
 
-        $this->revisionService->recordVoid(
-            'journal_entry',
-            $journal->id,
-            $journal->journal_number,
-            'journal',
-            $journal->currentRevision(),
-            $reason,
-            $userId,
-            $oldSnapshot
-        );
+            $journal = $this->voidService->void($journal, $reason, $userId);
 
-        $this->audit('journal.voided', $journal, $userId, ['reason' => $reason]);
+            $this->revisionService->recordVoid(
+                'journal_entry',
+                $journal->id,
+                $journal->journal_number,
+                'journal',
+                $journal->currentRevision(),
+                $reason,
+                $userId,
+                $oldSnapshot
+            );
 
-        return $journal;
+            $this->audit('journal.voided', $journal, $userId, ['reason' => $reason]);
+
+            return $journal;
+        });
     }
 
     /**
@@ -436,23 +443,23 @@ class JournalEntryService
      */
     public function deleteManual(JournalEntry $journal, ?string $reason = null, ?int $userId = null): void
     {
-        $userId ??= auth()->id();
+        DocumentLock::run($journal, function () use ($journal, $reason, $userId): void {
+            $userId ??= auth()->id();
 
-        if ($journal->isSystemGenerated()) {
-            throw ApiException::make(ApiErrorCode::SYSTEM_GENERATED_READ_ONLY, 'Jurnal buatan sistem tidak bisa dihapus langsung. Ubah atau hapus dokumen sumbernya.', 422);
-        }
+            if ($journal->isSystemGenerated()) {
+                throw ApiException::make(ApiErrorCode::SYSTEM_GENERATED_READ_ONLY, 'Jurnal buatan sistem tidak bisa dihapus langsung. Ubah atau hapus dokumen sumbernya.', 422);
+            }
 
-        $this->policyService->assertDocumentChange(
-            TransactionPolicyService::CHANGE_DELETE,
-            TransactionModule::JOURNAL,
-            (string) $journal->status,
-            $this->dependents($journal),
-            $journal->journal_date?->toDateString(),
-        );
+            $this->policyService->assertDocumentChange(
+                TransactionPolicyService::CHANGE_DELETE,
+                TransactionModule::JOURNAL,
+                (string) $journal->status,
+                $this->dependents($journal),
+                $journal->journal_date?->toDateString(),
+            );
 
-        $reason = trim((string) $reason);
+            $reason = trim((string) $reason);
 
-        DB::transaction(function () use ($journal, $reason, $userId): void {
             if (! $journal->isPosted()) {
                 $this->audit('journal.deleted', $journal, $userId, ['reason' => $reason, 'permanent' => true]);
                 $journal->lines()->delete();

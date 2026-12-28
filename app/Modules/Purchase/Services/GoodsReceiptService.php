@@ -19,6 +19,7 @@ use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\TracksDocumentHistory;
 use App\Shared\TransactionLifecycle\TransactionDateGuardService;
 use App\Shared\TransactionLifecycle\TransactionDependents;
@@ -126,44 +127,46 @@ class GoodsReceiptService
 
     public function createFromPurchaseOrder(PurchaseOrder $purchaseOrder, array $overrides = []): GoodsReceipt
     {
-        if (in_array($purchaseOrder->status, ['cancelled', 'void', 'closed'], true)) {
-            throw ApiException::make('SOURCE_NOT_CONVERTIBLE', 'Purchase order is not available for conversion.', 422);
-        }
-        $purchaseOrder->loadMissing('lines');
-        $lines = $overrides['lines'] ?? $purchaseOrder->lines->map(function ($line): array {
-            $remaining = max(0, (float) $line->quantity - (float) $line->received_quantity);
+        return DocumentLock::run($purchaseOrder, function () use ($purchaseOrder, $overrides): GoodsReceipt {
+            if (in_array($purchaseOrder->status, ['cancelled', 'void', 'closed'], true)) {
+                throw ApiException::make('SOURCE_NOT_CONVERTIBLE', 'Purchase order is not available for conversion.', 422);
+            }
+            $purchaseOrder->loadMissing('lines');
+            $lines = $overrides['lines'] ?? $purchaseOrder->lines->map(function ($line): array {
+                $remaining = max(0, (float) $line->quantity - (float) $line->received_quantity);
 
-            return [
-                'purchase_order_line_id' => $line->id,
-                'product_id' => $line->product_id,
-                'product_code' => $line->product_code,
-                'description' => $line->description,
-                'quantity' => $remaining,
-                'unit_id' => $line->unit_id,
-                'warehouse_id' => $line->warehouse_id,
-                'department_id' => $line->department_id,
-                'project_id' => $line->project_id,
-                'expense_account_id' => $line->expense_account_id,
-                'source_line_type' => 'purchase_order_line',
-                'source_line_id' => $line->id,
-            ];
-        })->filter(fn (array $line): bool => (float) $line['quantity'] > 0)->values()->toArray();
+                return [
+                    'purchase_order_line_id' => $line->id,
+                    'product_id' => $line->product_id,
+                    'product_code' => $line->product_code,
+                    'description' => $line->description,
+                    'quantity' => $remaining,
+                    'unit_id' => $line->unit_id,
+                    'warehouse_id' => $line->warehouse_id,
+                    'department_id' => $line->department_id,
+                    'project_id' => $line->project_id,
+                    'expense_account_id' => $line->expense_account_id,
+                    'source_line_type' => 'purchase_order_line',
+                    'source_line_id' => $line->id,
+                ];
+            })->filter(fn (array $line): bool => (float) $line['quantity'] > 0)->values()->toArray();
 
-        if ($lines === []) {
-            throw ApiException::make('PURCHASE_ORDER_ALREADY_RECEIVED', 'Pesanan pembelian sudah diterima seluruhnya, tidak ada sisa barang yang bisa diterima.', 422);
-        }
+            if ($lines === []) {
+                throw ApiException::make('PURCHASE_ORDER_ALREADY_RECEIVED', 'Pesanan pembelian sudah diterima seluruhnya, tidak ada sisa barang yang bisa diterima.', 422);
+            }
 
-        return $this->create(array_merge([
-            'receipt_date' => now()->toDateString(),
-            'vendor_id' => $purchaseOrder->vendor_id,
-            'purchase_order_id' => $purchaseOrder->id,
-            'purchase_order_number' => $purchaseOrder->order_number,
-            'source_type' => 'purchase_order',
-            'source_id' => $purchaseOrder->id,
-            'source_number' => $purchaseOrder->order_number,
-            'source_revision' => $purchaseOrder->revision_no,
-            'lines' => $lines,
-        ], $overrides, ['lines' => $lines]));
+            return $this->create(array_merge([
+                'receipt_date' => now()->toDateString(),
+                'vendor_id' => $purchaseOrder->vendor_id,
+                'purchase_order_id' => $purchaseOrder->id,
+                'purchase_order_number' => $purchaseOrder->order_number,
+                'source_type' => 'purchase_order',
+                'source_id' => $purchaseOrder->id,
+                'source_number' => $purchaseOrder->order_number,
+                'source_revision' => $purchaseOrder->revision_no,
+                'lines' => $lines,
+            ], $overrides, ['lines' => $lines]));
+        });
     }
 
     /**
@@ -173,7 +176,9 @@ class GoodsReceiptService
      */
     public function update(GoodsReceipt $goodsReceipt, array $data): GoodsReceipt
     {
-        return $this->withDocumentHistory($goodsReceipt, fn (): GoodsReceipt => $this->applyUpdate($goodsReceipt, $data));
+        return DocumentLock::run($goodsReceipt, function () use ($goodsReceipt, $data): GoodsReceipt {
+            return $this->withDocumentHistory($goodsReceipt, fn (): GoodsReceipt => $this->applyUpdate($goodsReceipt, $data));
+        });
     }
 
     private function applyUpdate(GoodsReceipt $goodsReceipt, array $data): GoodsReceipt
@@ -214,18 +219,18 @@ class GoodsReceiptService
      */
     public function delete(GoodsReceipt $goodsReceipt, ?string $reason = null): void
     {
-        $this->changePolicy()->assertDocumentChange(
-            TransactionPolicyService::CHANGE_DELETE,
-            TransactionModule::PURCHASE,
-            (string) $goodsReceipt->status,
-            $this->dependents($goodsReceipt),
-            $goodsReceipt->receipt_date?->toDateString(),
-            ['draft', 'cancelled'],
-        );
+        DocumentLock::run($goodsReceipt, function () use ($goodsReceipt, $reason): void {
+            $this->changePolicy()->assertDocumentChange(
+                TransactionPolicyService::CHANGE_DELETE,
+                TransactionModule::PURCHASE,
+                (string) $goodsReceipt->status,
+                $this->dependents($goodsReceipt),
+                $goodsReceipt->receipt_date?->toDateString(),
+                ['draft', 'cancelled'],
+            );
 
-        $reason = trim((string) $reason);
+            $reason = trim((string) $reason);
 
-        DB::connection('tenant')->transaction(function () use ($goodsReceipt, $reason): void {
             if (in_array($goodsReceipt->status, ['draft', 'cancelled'], true)) {
                 $this->auditPurchase($this->auditLogService, 'goods_receipt.deleted', $goodsReceipt, 'receipt_number', ['reason' => $reason, 'permanent' => true]);
                 $goodsReceipt->lines()->delete();
@@ -298,25 +303,25 @@ class GoodsReceiptService
 
     public function receive(GoodsReceipt $goodsReceipt): GoodsReceipt
     {
-        if ($goodsReceipt->status !== 'draft') {
-            throw ApiException::make('INVALID_GOODS_RECEIPT_STATUS', 'Invalid goods receipt status transition.', 422);
-        }
+        return DocumentLock::run($goodsReceipt, function () use ($goodsReceipt): GoodsReceipt {
+            if ($goodsReceipt->status !== 'draft') {
+                throw ApiException::make('INVALID_GOODS_RECEIPT_STATUS', 'Invalid goods receipt status transition.', 422);
+            }
 
-        $check = $this->dateGuardService->check((string) $goodsReceipt->receipt_date, 'post', 'purchase');
-        if ($check->denied()) {
-            $arr = $check->toArray();
-            throw ApiException::make((string) $arr['code'], (string) $arr['message'], 422, (array) $arr['reasons'], (array) $arr['meta']);
-        }
+            $check = $this->dateGuardService->check((string) $goodsReceipt->receipt_date, 'post', 'purchase');
+            if ($check->denied()) {
+                $arr = $check->toArray();
+                throw ApiException::make((string) $arr['code'], (string) $arr['message'], 422, (array) $arr['reasons'], (array) $arr['meta']);
+            }
 
-        $goodsReceipt->loadMissing('lines.product');
-        $hasStockLine = $goodsReceipt->lines->contains(
-            fn ($l) => $l->warehouse_id && $l->product_id && (bool) optional($l->product)->is_stock_item
-        );
-        if ($hasStockLine) {
-            $this->assertMapping('purchase.inventory_interim');
-        }
+            $goodsReceipt->loadMissing('lines.product');
+            $hasStockLine = $goodsReceipt->lines->contains(
+                fn ($l) => $l->warehouse_id && $l->product_id && (bool) optional($l->product)->is_stock_item
+            );
+            if ($hasStockLine) {
+                $this->assertMapping('purchase.inventory_interim');
+            }
 
-        return DB::connection('tenant')->transaction(function () use ($goodsReceipt) {
             $goodsReceipt->load('lines');
             $this->validateRemainingQuantities($goodsReceipt);
             $this->validateStockWarehousesForPurchaseLines($goodsReceipt->lines->toArray());
@@ -350,36 +355,38 @@ class GoodsReceiptService
 
     public function cancel(GoodsReceipt $goodsReceipt, ?string $reason = null): GoodsReceipt
     {
-        if ($goodsReceipt->status !== 'draft') {
-            throw ApiException::make('GOODS_RECEIPT_NOT_CANCELLABLE', 'Only draft goods receipt can be cancelled.', 422);
-        }
-        $goodsReceipt->status = 'cancelled';
-        $goodsReceipt->cancelled_by = auth()->id();
-        $goodsReceipt->cancelled_at = now();
-        $goodsReceipt->cancel_reason = $reason;
-        $goodsReceipt->save();
-        $goodsReceipt = $goodsReceipt->refresh()->load('lines', 'vendor', 'purchaseOrder');
-        $this->auditPurchase($this->auditLogService, 'goods_receipt.cancelled', $goodsReceipt, 'receipt_number');
+        return DocumentLock::run($goodsReceipt, function () use ($goodsReceipt, $reason): GoodsReceipt {
+            if ($goodsReceipt->status !== 'draft') {
+                throw ApiException::make('GOODS_RECEIPT_NOT_CANCELLABLE', 'Only draft goods receipt can be cancelled.', 422);
+            }
+            $goodsReceipt->status = 'cancelled';
+            $goodsReceipt->cancelled_by = auth()->id();
+            $goodsReceipt->cancelled_at = now();
+            $goodsReceipt->cancel_reason = $reason;
+            $goodsReceipt->save();
+            $goodsReceipt = $goodsReceipt->refresh()->load('lines', 'vendor', 'purchaseOrder');
+            $this->auditPurchase($this->auditLogService, 'goods_receipt.cancelled', $goodsReceipt, 'receipt_number');
 
-        return $goodsReceipt;
+            return $goodsReceipt;
+        });
     }
 
     public function void(GoodsReceipt $goodsReceipt, ?string $reason = null): GoodsReceipt
     {
-        if (! in_array($goodsReceipt->status, ['received'], true)) {
-            throw ApiException::make('GOODS_RECEIPT_NOT_VOIDABLE', 'Only received goods receipt can be voided.', 422);
-        }
-        if ((float) $goodsReceipt->lines()->sum('billed_quantity') > 0) {
-            throw ApiException::make('GOODS_RECEIPT_HAS_BILLING', 'Billed goods receipt cannot be voided.', 422);
-        }
-        $reason = $this->voidEffectService->requireReason($reason);
-        $check = $this->dateGuardService->check((string) $goodsReceipt->receipt_date, 'void', 'purchase');
-        if ($check->denied()) {
-            $arr = $check->toArray();
-            throw ApiException::make((string) $arr['code'], (string) $arr['message'], 422, (array) $arr['reasons'], (array) $arr['meta']);
-        }
+        return DocumentLock::run($goodsReceipt, function () use ($goodsReceipt, $reason): GoodsReceipt {
+            if (! in_array($goodsReceipt->status, ['received'], true)) {
+                throw ApiException::make('GOODS_RECEIPT_NOT_VOIDABLE', 'Only received goods receipt can be voided.', 422);
+            }
+            if ((float) $goodsReceipt->lines()->sum('billed_quantity') > 0) {
+                throw ApiException::make('GOODS_RECEIPT_HAS_BILLING', 'Billed goods receipt cannot be voided.', 422);
+            }
+            $reason = $this->voidEffectService->requireReason($reason);
+            $check = $this->dateGuardService->check((string) $goodsReceipt->receipt_date, 'void', 'purchase');
+            if ($check->denied()) {
+                $arr = $check->toArray();
+                throw ApiException::make((string) $arr['code'], (string) $arr['message'], 422, (array) $arr['reasons'], (array) $arr['meta']);
+            }
 
-        return DB::connection('tenant')->transaction(function () use ($goodsReceipt, $reason) {
             $movementIds = $this->reverseReceiveEffects($goodsReceipt, $reason);
 
             $goodsReceipt->status = 'void';

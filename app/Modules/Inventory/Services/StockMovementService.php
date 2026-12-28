@@ -12,6 +12,7 @@ use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\TracksDocumentHistory;
 use App\Shared\TransactionLifecycle\TransactionModule;
 use App\Shared\TransactionLifecycle\TransactionPolicyService;
@@ -173,13 +174,13 @@ class StockMovementService
 
     public function post(StockMovement $movement): StockMovement
     {
-        if ($movement->status === 'posted') {
-            throw ApiException::make('DOCUMENT_ALREADY_POSTED', 'Document has already been posted.', 422);
-        }
+        return DocumentLock::run($movement, function () use ($movement): StockMovement {
+            if ($movement->status === 'posted') {
+                throw ApiException::make('DOCUMENT_ALREADY_POSTED', 'Document has already been posted.', 422);
+            }
 
-        $this->validation->validatePeriodNotLocked((string) $movement->movement_date);
+            $this->validation->validatePeriodNotLocked((string) $movement->movement_date);
 
-        return DB::connection('tenant')->transaction(function () use ($movement) {
             $movement->loadMissing('lines');
             $this->validation->validateLines($movement->lines->toArray());
 
@@ -224,38 +225,38 @@ class StockMovementService
 
     public function void(StockMovement $movement, ?string $reason = null): StockMovement
     {
-        $reason = trim((string) $reason);
-        if ($reason === '') {
-            throw ApiException::make('VALIDATION_ERROR', 'Void reason is required.', 422, ['reason' => ['Void reason is required.']]);
-        }
+        return DocumentLock::run($movement, function () use ($movement, $reason): StockMovement {
+            $reason = trim((string) $reason);
+            if ($reason === '') {
+                throw ApiException::make('VALIDATION_ERROR', 'Void reason is required.', 422, ['reason' => ['Void reason is required.']]);
+            }
 
-        if ($movement->status === 'void') {
-            throw ApiException::make('MOVEMENT_ALREADY_VOIDED', 'Stock movement already voided.', 422);
-        }
+            if ($movement->status === 'void') {
+                throw ApiException::make('MOVEMENT_ALREADY_VOIDED', 'Stock movement already voided.', 422);
+            }
 
-        $this->validation->validatePeriodNotLocked((string) $movement->movement_date);
+            $this->validation->validatePeriodNotLocked((string) $movement->movement_date);
 
-        if ($movement->status !== 'posted') {
-            $movement->status = 'void';
-            $movement->voided_by = auth()->id();
-            $movement->voided_at = now();
-            $movement->void_reason = $reason;
-            $movement->save();
-            $this->auditLogService->logSuccess([
-                'event' => 'inventory.stock_movement_voided',
-                'module' => 'inventory',
-                'action' => 'stock_movement.void',
-                'message' => 'Stock movement voided.',
-                'record_type' => 'stock_movement',
-                'record_id' => $movement->id,
-                'record_number' => $movement->movement_number,
-                'metadata' => ['reason' => $reason],
-            ], tenant: true);
+            if ($movement->status !== 'posted') {
+                $movement->status = 'void';
+                $movement->voided_by = auth()->id();
+                $movement->voided_at = now();
+                $movement->void_reason = $reason;
+                $movement->save();
+                $this->auditLogService->logSuccess([
+                    'event' => 'inventory.stock_movement_voided',
+                    'module' => 'inventory',
+                    'action' => 'stock_movement.void',
+                    'message' => 'Stock movement voided.',
+                    'record_type' => 'stock_movement',
+                    'record_id' => $movement->id,
+                    'record_number' => $movement->movement_number,
+                    'metadata' => ['reason' => $reason],
+                ], tenant: true);
 
-            return $movement->refresh();
-        }
+                return $movement->refresh();
+            }
 
-        return DB::connection('tenant')->transaction(function () use ($movement, $reason) {
             if ($movement->journal_entry_id) {
                 JournalEntry::query()
                     ->whereKey((int) $movement->journal_entry_id)
@@ -313,7 +314,9 @@ class StockMovementService
      */
     public function update(StockMovement $movement, array $data): StockMovement
     {
-        return $this->withDocumentHistory($movement, fn (): StockMovement => $this->applyUpdate($movement, $data));
+        return DocumentLock::run($movement, function () use ($movement, $data): StockMovement {
+            return $this->withDocumentHistory($movement, fn (): StockMovement => $this->applyUpdate($movement, $data));
+        });
     }
 
     private function applyUpdate(StockMovement $movement, array $data): StockMovement
@@ -351,17 +354,17 @@ class StockMovementService
      */
     public function delete(StockMovement $movement, ?string $reason = null): void
     {
-        $this->changePolicy()->assertDocumentChange(
-            TransactionPolicyService::CHANGE_DELETE,
-            TransactionModule::INVENTORY,
-            (string) $movement->status,
-            $this->dependents($movement),
-            $movement->movement_date?->toDateString(),
-        );
+        DocumentLock::run($movement, function () use ($movement, $reason): void {
+            $this->changePolicy()->assertDocumentChange(
+                TransactionPolicyService::CHANGE_DELETE,
+                TransactionModule::INVENTORY,
+                (string) $movement->status,
+                $this->dependents($movement),
+                $movement->movement_date?->toDateString(),
+            );
 
-        $reason = trim((string) $reason);
+            $reason = trim((string) $reason);
 
-        DB::connection('tenant')->transaction(function () use ($movement, $reason): void {
             if ($movement->status === 'draft') {
                 $movement->lines()->delete();
                 $movement->forceDelete();

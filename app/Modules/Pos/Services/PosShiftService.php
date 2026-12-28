@@ -7,6 +7,7 @@ use App\Modules\Pos\Models\PosSale;
 use App\Modules\Pos\Models\PosSaleReturn;
 use App\Modules\Pos\Models\PosShift;
 use App\Shared\Models\User;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -37,7 +38,9 @@ class PosShiftService
 
     public function open(User $user, float $openingCash, ?string $notes = null): PosShift
     {
-        return DB::connection('pos')->transaction(function () use ($user, $openingCash, $notes) {
+        // Belum ada baris shift yang bisa dikunci, jadi penggunanya yang dikunci:
+        // buka dari dua perangkat sekaligus tidak boleh menghasilkan dua shift.
+        return DocumentLock::run($user, fn (): PosShift => DB::connection('pos')->transaction(function () use ($user, $openingCash, $notes) {
             if ($this->current($user)) {
                 throw ValidationException::withMessages([
                     'shift' => ['Shift Anda masih terbuka. Tutup dulu sebelum membuka shift baru.'],
@@ -62,20 +65,22 @@ class PosShiftService
             );
 
             return $shift;
-        });
+        }));
     }
 
     public function close(PosShift $shift, float $countedCash, ?string $notes = null, ?User $actor = null): PosShift
     {
-        if ($shift->status !== 'open') {
-            throw ValidationException::withMessages(['shift' => ['Shift sudah ditutup.']]);
-        }
+        return DocumentLock::run($shift, function () use ($shift, $countedCash, $notes, $actor): PosShift {
+            if ($shift->status !== 'open') {
+                throw ValidationException::withMessages(['shift' => ['Shift sudah ditutup.']]);
+            }
 
-        $expected = $this->summary($shift)['expected_cash'];
+            $expected = $this->summary($shift)['expected_cash'];
 
-        DB::connection('pos')->transaction(fn () => $this->closeShift($shift, $countedCash, $notes, $expected, $actor));
+            DB::connection('pos')->transaction(fn () => $this->closeShift($shift, $countedCash, $notes, $expected, $actor));
 
-        return $shift->refresh();
+            return $shift->refresh();
+        });
     }
 
     private function closeShift(PosShift $shift, float $countedCash, ?string $notes, float $expected, ?User $actor): void

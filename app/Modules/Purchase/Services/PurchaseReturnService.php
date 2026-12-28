@@ -20,6 +20,7 @@ use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\TracksDocumentHistory;
 use App\Shared\TransactionLifecycle\TransactionDateGuardService;
 use App\Shared\TransactionLifecycle\TransactionDependents;
@@ -230,50 +231,54 @@ class PurchaseReturnService
      */
     public function createFromVendorBill(VendorBill $bill, array $overrides = []): PurchaseReturn
     {
-        $bill->loadMissing('lines');
-        $this->guardReturnableBill($bill);
-        $requested = collect((array) ($overrides['lines'] ?? []))->keyBy(fn (array $line) => (string) ($line['vendor_bill_line_id'] ?? $line['source_line_id'] ?? ''));
-        $lines = $bill->lines->map(function (VendorBillLine $line) use ($requested): ?array {
-            $remaining = max(0, (float) $line->quantity - (float) $line->returned_quantity);
-            if ($remaining <= 0 || ($requested->isNotEmpty() && ! $requested->has((string) $line->id))) {
-                return null;
-            }
-            $quantity = $requested->isEmpty() ? $remaining : (float) ($requested->get((string) $line->id)['quantity'] ?? 0);
-            if ($quantity <= 0 || $quantity > $remaining) {
-                throw ApiException::make('RETURN_QUANTITY_EXCEEDS_BILLED', 'Return quantity exceeds billed quantity.', 422);
+        return DocumentLock::run($bill, function () use ($bill, $overrides): PurchaseReturn {
+            $bill->loadMissing('lines');
+            $this->guardReturnableBill($bill);
+            $requested = collect((array) ($overrides['lines'] ?? []))->keyBy(fn (array $line) => (string) ($line['vendor_bill_line_id'] ?? $line['source_line_id'] ?? ''));
+            $lines = $bill->lines->map(function (VendorBillLine $line) use ($requested): ?array {
+                $remaining = max(0, (float) $line->quantity - (float) $line->returned_quantity);
+                if ($remaining <= 0 || ($requested->isNotEmpty() && ! $requested->has((string) $line->id))) {
+                    return null;
+                }
+                $quantity = $requested->isEmpty() ? $remaining : (float) ($requested->get((string) $line->id)['quantity'] ?? 0);
+                if ($quantity <= 0 || $quantity > $remaining) {
+                    throw ApiException::make('RETURN_QUANTITY_EXCEEDS_BILLED', 'Return quantity exceeds billed quantity.', 422);
+                }
+
+                return ['vendor_bill_line_id' => $line->id, 'quantity' => $quantity];
+            })->filter()->values()->all();
+            if ($lines === []) {
+                throw ApiException::make('VENDOR_BILL_FULLY_RETURNED', 'Tagihan ini tidak punya sisa barang yang bisa diretur.', 422);
             }
 
-            return ['vendor_bill_line_id' => $line->id, 'quantity' => $quantity];
-        })->filter()->values()->all();
-        if ($lines === []) {
-            throw ApiException::make('VENDOR_BILL_FULLY_RETURNED', 'Tagihan ini tidak punya sisa barang yang bisa diretur.', 422);
-        }
-
-        return $this->create(array_merge(['return_date' => now()->toDateString(), 'vendor_id' => $bill->vendor_id, 'vendor_bill_id' => $bill->id], $overrides, ['lines' => $lines]));
+            return $this->create(array_merge(['return_date' => now()->toDateString(), 'vendor_id' => $bill->vendor_id, 'vendor_bill_id' => $bill->id], $overrides, ['lines' => $lines]));
+        });
     }
 
     public function createFromGoodsReceipt(GoodsReceipt $receipt, array $overrides = []): PurchaseReturn
     {
-        $this->guardReturnableReceipt($receipt);
-        $receipt->loadMissing('lines');
-        $requested = collect((array) ($overrides['lines'] ?? []))->keyBy(fn (array $line) => (string) ($line['goods_receipt_line_id'] ?? $line['source_line_id'] ?? ''));
-        $lines = $receipt->lines->map(function (GoodsReceiptLine $line) use ($requested): ?array {
-            $remaining = max(0, (float) $line->quantity - (float) $line->returned_quantity);
-            if ($remaining <= 0 || ($requested->isNotEmpty() && ! $requested->has((string) $line->id))) {
-                return null;
-            }
-            $quantity = $requested->isEmpty() ? $remaining : (float) ($requested->get((string) $line->id)['quantity'] ?? 0);
-            if ($quantity <= 0 || $quantity > $remaining) {
-                throw ApiException::make('RETURN_QUANTITY_EXCEEDS_RECEIVED', 'Return quantity exceeds received quantity.', 422);
+        return DocumentLock::run($receipt, function () use ($receipt, $overrides): PurchaseReturn {
+            $this->guardReturnableReceipt($receipt);
+            $receipt->loadMissing('lines');
+            $requested = collect((array) ($overrides['lines'] ?? []))->keyBy(fn (array $line) => (string) ($line['goods_receipt_line_id'] ?? $line['source_line_id'] ?? ''));
+            $lines = $receipt->lines->map(function (GoodsReceiptLine $line) use ($requested): ?array {
+                $remaining = max(0, (float) $line->quantity - (float) $line->returned_quantity);
+                if ($remaining <= 0 || ($requested->isNotEmpty() && ! $requested->has((string) $line->id))) {
+                    return null;
+                }
+                $quantity = $requested->isEmpty() ? $remaining : (float) ($requested->get((string) $line->id)['quantity'] ?? 0);
+                if ($quantity <= 0 || $quantity > $remaining) {
+                    throw ApiException::make('RETURN_QUANTITY_EXCEEDS_RECEIVED', 'Return quantity exceeds received quantity.', 422);
+                }
+
+                return ['goods_receipt_line_id' => $line->id, 'quantity' => $quantity];
+            })->filter()->values()->all();
+            if ($lines === []) {
+                throw ApiException::make('GOODS_RECEIPT_FULLY_RETURNED', 'Penerimaan ini tidak punya sisa barang yang bisa diretur.', 422);
             }
 
-            return ['goods_receipt_line_id' => $line->id, 'quantity' => $quantity];
-        })->filter()->values()->all();
-        if ($lines === []) {
-            throw ApiException::make('GOODS_RECEIPT_FULLY_RETURNED', 'Penerimaan ini tidak punya sisa barang yang bisa diretur.', 422);
-        }
-
-        return $this->create(array_merge(['return_date' => now()->toDateString(), 'vendor_id' => $receipt->vendor_id, 'goods_receipt_id' => $receipt->id], $overrides, ['lines' => $lines]));
+            return $this->create(array_merge(['return_date' => now()->toDateString(), 'vendor_id' => $receipt->vendor_id, 'goods_receipt_id' => $receipt->id], $overrides, ['lines' => $lines]));
+        });
     }
 
     /**
@@ -282,7 +287,9 @@ class PurchaseReturnService
      */
     public function update(PurchaseReturn $return, array $data): PurchaseReturn
     {
-        return $this->withDocumentHistory($return, fn (): PurchaseReturn => $this->applyUpdate($return, $data));
+        return DocumentLock::run($return, function () use ($return, $data): PurchaseReturn {
+            return $this->withDocumentHistory($return, fn (): PurchaseReturn => $this->applyUpdate($return, $data));
+        });
     }
 
     private function applyUpdate(PurchaseReturn $return, array $data): PurchaseReturn
@@ -322,17 +329,17 @@ class PurchaseReturnService
      */
     public function delete(PurchaseReturn $return, ?string $reason = null): void
     {
-        $this->changePolicy()->assertDocumentChange(
-            TransactionPolicyService::CHANGE_DELETE,
-            TransactionModule::PURCHASE,
-            (string) $return->status,
-            $this->dependents($return),
-            $return->return_date?->toDateString(),
-        );
+        DocumentLock::run($return, function () use ($return, $reason): void {
+            $this->changePolicy()->assertDocumentChange(
+                TransactionPolicyService::CHANGE_DELETE,
+                TransactionModule::PURCHASE,
+                (string) $return->status,
+                $this->dependents($return),
+                $return->return_date?->toDateString(),
+            );
 
-        $reason = trim((string) $reason);
+            $reason = trim((string) $reason);
 
-        DB::connection('tenant')->transaction(function () use ($return, $reason): void {
             if (in_array($return->status, ['draft', 'approved'], true)) {
                 $this->auditPurchase($this->auditLogService, 'purchase_return.deleted', $return, 'return_number', ['reason' => $reason, 'permanent' => true]);
                 if (method_exists($return, 'lines')) {
@@ -394,27 +401,31 @@ class PurchaseReturnService
 
     public function approve(PurchaseReturn $return): PurchaseReturn
     {
-        if ($return->status !== 'draft') {
-            throw ApiException::make('INVALID_PURCHASE_RETURN_STATUS', 'Invalid purchase return status transition.', 422);
-        } $return->status = 'approved';
-        $return->approved_by = auth()->id();
-        $return->approved_at = now();
-        $return->save();
+        return DocumentLock::run($return, function () use ($return): PurchaseReturn {
+            if ($return->status !== 'draft') {
+                throw ApiException::make('INVALID_PURCHASE_RETURN_STATUS', 'Invalid purchase return status transition.', 422);
+            } $return->status = 'approved';
+            $return->approved_by = auth()->id();
+            $return->approved_at = now();
+            $return->save();
 
-        return $return->refresh()->load('lines');
+            return $return->refresh()->load('lines');
+        });
     }
 
     public function post(PurchaseReturn $return): PurchaseReturn
     {
-        if (! in_array($return->status, ['draft', 'approved'], true)) {
-            throw ApiException::make('INVALID_PURCHASE_RETURN_STATUS', 'Purchase return cannot be posted.', 422);
-        }
-        $this->guardDate((string) $return->return_date);
-        $this->assertMapping('purchase.return');
+        return DocumentLock::run($return, function () use ($return): PurchaseReturn {
+            if (! in_array($return->status, ['draft', 'approved'], true)) {
+                throw ApiException::make('INVALID_PURCHASE_RETURN_STATUS', 'Purchase return cannot be posted.', 422);
+            }
+            $this->guardDate((string) $return->return_date);
+            $this->assertMapping('purchase.return');
 
-        return DB::connection('tenant')->transaction(function () use ($return) {
             $return->load('lines');
             // Dua draft retur dari tagihan yang sama bisa sama-sama lolos saat dibuat; cek lagi sebelum efeknya berlaku.
+            DocumentLock::source(VendorBill::class, $return->vendor_bill_id, 'Tagihan');
+            DocumentLock::source(GoodsReceipt::class, $return->goods_receipt_id, 'Penerimaan barang');
             $this->validateReturnedQuantities($return->lines->toArray());
             $journal = $this->journal($return);
             $return->journal_entry_id = $journal->id;
@@ -431,17 +442,17 @@ class PurchaseReturnService
 
     public function void(PurchaseReturn $return, ?string $reason = null): PurchaseReturn
     {
-        if ($return->status === 'void') {
-            throw ApiException::make('PURCHASE_RETURN_ALREADY_VOID', 'Purchase return already void.', 422);
-        }
-        $reason = $this->voidEffectService->requireReason($reason);
-        $this->guardDate((string) $return->return_date, 'void');
-        $refunds = $this->dependents($return);
-        if ($refunds !== []) {
-            throw ApiException::make('TRANSACTION_HAS_DEPENDENCY', 'Batalkan pengembalian dana retur ini lebih dulu.', 422, ['dependents' => $refunds]);
-        }
+        return DocumentLock::run($return, function () use ($return, $reason): PurchaseReturn {
+            if ($return->status === 'void') {
+                throw ApiException::make('PURCHASE_RETURN_ALREADY_VOID', 'Purchase return already void.', 422);
+            }
+            $reason = $this->voidEffectService->requireReason($reason);
+            $this->guardDate((string) $return->return_date, 'void');
+            $refunds = $this->dependents($return);
+            if ($refunds !== []) {
+                throw ApiException::make('TRANSACTION_HAS_DEPENDENCY', 'Batalkan pengembalian dana retur ini lebih dulu.', 422, ['dependents' => $refunds]);
+            }
 
-        return DB::connection('tenant')->transaction(function () use ($return, $reason) {
             [$journalIds, $movementIds] = $this->reversePostingEffects($return, $reason);
             $return->status = 'void';
             $return->voided_by = auth()->id();
@@ -558,14 +569,14 @@ class PurchaseReturnService
     {
         foreach ($lines as $i => $line) {
             if ($line['vendor_bill_line_id']) {
-                $billLine = VendorBillLine::query()->findOrFail((int) $line['vendor_bill_line_id']);
+                $billLine = VendorBillLine::query()->lockForUpdate()->findOrFail((int) $line['vendor_bill_line_id']);
                 $currentQty = $current ? (float) $current->lines()->where('vendor_bill_line_id', $billLine->id)->sum('quantity') : 0.0;
                 $remaining = max(0, (float) $billLine->quantity - (float) $billLine->returned_quantity + $currentQty);
                 if ((float) $line['quantity'] > $remaining) {
                     throw ApiException::make('RETURN_QUANTITY_EXCEEDS_BILLED', 'Return quantity exceeds billed quantity.', 422, ['lines.'.$i.'.quantity' => ['Jumlah retur melebihi sisa yang bisa diretur (sisa '.rtrim(rtrim(number_format($remaining, 4, '.', ''), '0'), '.').').']]);
                 }
             } if ($line['goods_receipt_line_id']) {
-                $receiptLine = GoodsReceiptLine::query()->findOrFail((int) $line['goods_receipt_line_id']);
+                $receiptLine = GoodsReceiptLine::query()->lockForUpdate()->findOrFail((int) $line['goods_receipt_line_id']);
                 $currentQty = $current ? (float) $current->lines()->where('goods_receipt_line_id', $receiptLine->id)->sum('quantity') : 0.0;
                 $remaining = max(0, (float) $receiptLine->quantity - (float) $receiptLine->returned_quantity + $currentQty);
                 if ((float) $line['quantity'] > $remaining) {

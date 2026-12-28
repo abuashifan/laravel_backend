@@ -86,6 +86,19 @@ class DirectVendorBillStockTest extends TenantTestCase
         $this->assertBillJournalBalances($bill['id']);
     }
 
+    public function test_voiding_direct_vendor_bill_returns_inventory_to_zero_without_an_extra_journal(): void
+    {
+        $product = $this->createProduct('H6-STOCK-VOID', true);
+        $bill = $this->createVendorBill($this->createVendor(), [$this->billLine($product, 10, 100, $this->warehouse->id)], false);
+        $this->postBill($bill['id']);
+
+        $this->patchJson('/api/purchase/bills/'.$bill['id'].'/void', ['reason' => 'Salah input'], $this->headers)->assertSuccessful();
+
+        // Jurnal tagihannya sudah void; jurnal pembalik mutasi akan mengurangi persediaan dua kali.
+        $this->assertBalanceQuantity($product, 0.0);
+        $this->assertSame(0, JournalEntry::query()->where('status', 'posted')->count());
+    }
+
     public function test_direct_vendor_bill_with_non_stock_expense_line_is_rejected(): void
     {
         // Vendor bill hanya boleh berisi baris stok atau aset tetap. Baris expense (produk non-stok

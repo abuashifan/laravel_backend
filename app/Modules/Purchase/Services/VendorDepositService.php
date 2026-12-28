@@ -17,6 +17,7 @@ use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\TracksDocumentHistory;
 use App\Shared\TransactionLifecycle\TransactionDateGuardService;
 use App\Shared\TransactionLifecycle\TransactionDependents;
@@ -175,7 +176,9 @@ class VendorDepositService
      */
     public function update(VendorDeposit $deposit, array $data): VendorDeposit
     {
-        return $this->withDocumentHistory($deposit, fn (): VendorDeposit => $this->applyUpdate($deposit, $data));
+        return DocumentLock::run($deposit, function () use ($deposit, $data): VendorDeposit {
+            return $this->withDocumentHistory($deposit, fn (): VendorDeposit => $this->applyUpdate($deposit, $data));
+        });
     }
 
     private function applyUpdate(VendorDeposit $deposit, array $data): VendorDeposit
@@ -206,17 +209,17 @@ class VendorDepositService
      */
     public function delete(VendorDeposit $deposit, ?string $reason = null): void
     {
-        $this->changePolicy()->assertDocumentChange(
-            TransactionPolicyService::CHANGE_DELETE,
-            TransactionModule::PURCHASE,
-            (string) $deposit->status,
-            $this->dependents($deposit),
-            $deposit->deposit_date?->toDateString(),
-        );
+        DocumentLock::run($deposit, function () use ($deposit, $reason): void {
+            $this->changePolicy()->assertDocumentChange(
+                TransactionPolicyService::CHANGE_DELETE,
+                TransactionModule::PURCHASE,
+                (string) $deposit->status,
+                $this->dependents($deposit),
+                $deposit->deposit_date?->toDateString(),
+            );
 
-        $reason = trim((string) $reason);
+            $reason = trim((string) $reason);
 
-        DB::connection('tenant')->transaction(function () use ($deposit, $reason): void {
             if (in_array($deposit->status, ['draft'], true)) {
                 $this->auditPurchase($this->auditLogService, 'vendor_deposit.deleted', $deposit, 'deposit_number', ['reason' => $reason, 'permanent' => true]);
                 if (method_exists($deposit, 'lines')) {
@@ -286,13 +289,13 @@ class VendorDepositService
 
     public function post(VendorDeposit $deposit): VendorDeposit
     {
-        if ($deposit->status === 'posted') {
-            throw ApiException::make('DOCUMENT_ALREADY_POSTED', 'Document has already been posted.', 422);
-        }
-        $this->guardDate((string) $deposit->deposit_date);
-        $this->ensureCashBankAccount((int) $deposit->cash_bank_account_id);
+        return DocumentLock::run($deposit, function () use ($deposit): VendorDeposit {
+            if ($deposit->status === 'posted') {
+                throw ApiException::make('DOCUMENT_ALREADY_POSTED', 'Document has already been posted.', 422);
+            }
+            $this->guardDate((string) $deposit->deposit_date);
+            $this->ensureCashBankAccount((int) $deposit->cash_bank_account_id);
 
-        return DB::connection('tenant')->transaction(function () use ($deposit) {
             $journal = $this->journal($deposit, 'Vendor deposit '.$deposit->deposit_number, [
                 ['account_id' => $this->mapping('purchase.vendor_deposit'), 'description' => 'Vendor Deposit', 'debit' => $deposit->amount, 'credit' => 0, 'line_order' => 1],
                 ['account_id' => $deposit->cash_bank_account_id, 'description' => 'Cash/Bank', 'debit' => 0, 'credit' => $deposit->amount, 'line_order' => 2],
@@ -310,13 +313,13 @@ class VendorDepositService
 
     public function void(VendorDeposit $deposit, ?string $reason = null): VendorDeposit
     {
-        if ($deposit->status === 'void') {
-            throw ApiException::make('VENDOR_DEPOSIT_ALREADY_VOID', 'Vendor deposit already void.', 422);
-        }
-        $reason = $this->voidEffectService->requireReason($reason);
-        $this->guardDate((string) $deposit->deposit_date, 'void');
+        return DocumentLock::run($deposit, function () use ($deposit, $reason): VendorDeposit {
+            if ($deposit->status === 'void') {
+                throw ApiException::make('VENDOR_DEPOSIT_ALREADY_VOID', 'Vendor deposit already void.', 422);
+            }
+            $reason = $this->voidEffectService->requireReason($reason);
+            $this->guardDate((string) $deposit->deposit_date, 'void');
 
-        return DB::connection('tenant')->transaction(function () use ($deposit, $reason) {
             $journalIds = $this->voidEffectService->voidJournalsForSource('vendor_deposit', (int) $deposit->id, $reason);
             $allocations = VendorDepositAllocation::query()->where('vendor_deposit_id', $deposit->id)->where('status', 'posted')->get();
             foreach ($allocations as $allocation) {
@@ -351,12 +354,12 @@ class VendorDepositService
 
     public function refund(VendorDeposit $deposit, float $amount, ?string $reason = null): VendorDeposit
     {
-        if ($amount > (float) $deposit->remaining_amount) {
-            throw ApiException::make('REFUND_EXCEEDS_REMAINING_DEPOSIT', 'Refund exceeds remaining deposit.', 422);
-        }
-        $this->guardDate((string) $deposit->deposit_date);
+        return DocumentLock::run($deposit, function () use ($deposit, $amount, $reason): VendorDeposit {
+            if ($amount > (float) $deposit->remaining_amount) {
+                throw ApiException::make('REFUND_EXCEEDS_REMAINING_DEPOSIT', 'Refund exceeds remaining deposit.', 422);
+            }
+            $this->guardDate((string) $deposit->deposit_date);
 
-        return DB::connection('tenant')->transaction(function () use ($deposit, $amount, $reason) {
             $journal = $this->journal($deposit, 'Refund vendor deposit '.$deposit->deposit_number, [
                 ['account_id' => $deposit->cash_bank_account_id, 'description' => 'Cash/Bank', 'debit' => $amount, 'credit' => 0, 'line_order' => 1],
                 ['account_id' => $this->mapping('purchase.vendor_deposit'), 'description' => 'Vendor Deposit', 'debit' => 0, 'credit' => $amount, 'line_order' => 2],
