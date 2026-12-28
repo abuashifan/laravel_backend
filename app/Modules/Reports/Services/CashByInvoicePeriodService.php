@@ -40,7 +40,7 @@ class CashByInvoicePeriodService
         ],
     ];
 
-    private const DEPOSIT_STATUSES = ['posted', 'partially_allocated', 'allocated', 'refunded'];
+    private const DEPOSIT_STATUSES = ['posted', 'partially_allocated', 'fully_allocated', 'refunded'];
 
     /**
      * @param  array{type:string,start_date:string,end_date:string}  $filters
