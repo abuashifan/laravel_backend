@@ -28,7 +28,7 @@ class StoreVendorBillRequest extends FormRequest
                     $fail('The due date must be a date after or equal to bill date.');
                 }
             }],
-            'vendor_invoice_number' => ['nullable', 'string'],
+            'vendor_invoice_number' => ['nullable', 'string', 'max:190'],
             'vendor_address' => ['nullable', 'string'],
             'purchase_order_id' => ['nullable', 'integer'],
             'goods_receipt_id' => ['nullable', 'integer'],

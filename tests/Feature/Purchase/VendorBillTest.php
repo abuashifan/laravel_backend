@@ -18,6 +18,32 @@ use Illuminate\Support\Facades\DB;
 
 class VendorBillTest extends PurchaseTestCase
 {
+    public function test_same_vendor_invoice_number_is_recorded_once(): void
+    {
+        $ctx = $this->setUpTenant();
+        $this->seedPurchaseMappings();
+        $payload = $this->vendorBillPayload(['is_taxable' => false, 'vendor_invoice_number' => 'INV-77']);
+        $first = $this->postJson('/api/purchase/bills', $payload, $ctx['headers'])->assertStatus(201)->json('data');
+
+        // Huruf besar-kecil dan spasi tidak membuatnya menjadi faktur lain.
+        $this->postJson('/api/purchase/bills', ['vendor_invoice_number' => ' inv-77 '] + $payload, $ctx['headers'])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 'VENDOR_INVOICE_NUMBER_DUPLICATE')
+            ->assertJsonStructure(['errors' => ['vendor_invoice_number']]);
+
+        // Tagihan itu sendiri tetap bisa diedit, dan tanpa nomor tetap boleh berulang.
+        $this->patchJson('/api/purchase/bills/'.$first['id'], ['notes' => 'ok'], $ctx['headers'])->assertOk()->assertJsonPath('data.vendor_invoice_number', 'INV-77');
+        $blank = $this->postJson('/api/purchase/bills', ['vendor_invoice_number' => ''] + $payload, $ctx['headers'])->assertStatus(201)->json('data');
+        $this->postJson('/api/purchase/bills', ['vendor_invoice_number' => null] + $payload, $ctx['headers'])->assertStatus(201);
+        $this->patchJson('/api/purchase/bills/'.$blank['id'], ['vendor_invoice_number' => 'INV-77'], $ctx['headers'])->assertStatus(422);
+
+        // Pemasok lain boleh memakai nomor yang sama; yang sudah di-void tidak dihitung.
+        $this->postJson('/api/purchase/bills', $this->vendorBillPayload(['is_taxable' => false, 'vendor_invoice_number' => 'INV-77']), $ctx['headers'])->assertStatus(201);
+        $this->patchJson('/api/purchase/bills/'.$first['id'].'/post', [], $ctx['headers'])->assertOk();
+        $this->patchJson('/api/purchase/bills/'.$first['id'].'/void', ['reason' => 'Salah input'], $ctx['headers'])->assertOk();
+        $this->postJson('/api/purchase/bills', $payload, $ctx['headers'])->assertStatus(201);
+    }
+
     public function test_create_bill_draft_without_payable_mapping(): void
     {
         $ctx = $this->setUpTenant();

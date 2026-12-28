@@ -10,6 +10,7 @@ use App\Shared\Models\CompanyUser;
 use App\Shared\Models\TenantDatabase;
 use App\Shared\Tenant\TenantConnectionManager;
 use App\Shared\Tenant\TenantContext;
+use App\Shared\TransactionLifecycle\DocumentEditLockService;
 use Closure;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -107,6 +108,12 @@ class EnsureCompanyAccess
                     'detail' => $e->getMessage(),
                 ],
             );
+        }
+
+        // Di sini, bukan middleware terpisah: butuh koneksi tenant yang baru
+        // tersambung, dan harus berlaku untuk semua rute dokumen akuntansi.
+        if ($product === TenantDatabase::PRODUCT_ACCOUNTING) {
+            app(DocumentEditLockService::class)->assertWritable($request);
         }
 
         return $next($request);
