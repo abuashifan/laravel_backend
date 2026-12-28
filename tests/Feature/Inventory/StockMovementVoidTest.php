@@ -6,6 +6,8 @@ namespace Tests\Feature\Inventory;
 
 use App\Modules\Inventory\Models\StockBalance;
 use App\Modules\Inventory\Models\StockMovement;
+use App\Modules\Inventory\Services\InventoryValuationService;
+use App\Modules\Inventory\Services\StockBalanceRebuildService;
 use App\Modules\Journal\Models\JournalEntry;
 use App\Modules\Journal\Models\JournalEntryLine;
 use App\Modules\MasterData\Models\AccountMapping;
@@ -110,6 +112,44 @@ class StockMovementVoidTest extends TenantTestCase
             ->count());
     }
 
+    public function test_void_leaves_no_posted_journal_and_valuation_follows_the_ledger(): void
+    {
+        $kept = $this->postAdjustmentInMovement();
+        $voided = $this->postAdjustmentInMovement();
+        $this->patchJson('/api/inventory/stock-movements/'.$voided->id.'/void', ['reason' => 'Salah input'], $this->headers)->assertSuccessful();
+
+        $voided->refresh();
+        $reversal = StockMovement::query()->findOrFail((int) $voided->reversed_by_id);
+        $this->assertSame('void', (string) JournalEntry::query()->findOrFail((int) $reversal->journal_entry_id)->status);
+        $this->assertLedgerAndValuationAgree(1000.0);
+        $this->assertSame('posted', (string) JournalEntry::query()->findOrFail((int) $kept->refresh()->journal_entry_id)->status);
+
+        // Hitung ulang saldo stok dari mutasi tidak boleh mengubah hasilnya.
+        app(StockBalanceRebuildService::class)->rebuildProductWarehouse((int) $this->product->id, (int) $this->warehouse->id);
+        $this->assertBalanceQuantity(10.0);
+    }
+
+    public function test_migration_voids_reversal_journals_left_posted_by_earlier_versions(): void
+    {
+        $this->postAdjustmentInMovement();
+        $voided = $this->postAdjustmentInMovement();
+        $this->patchJson('/api/inventory/stock-movements/'.$voided->id.'/void', ['reason' => 'Salah input'], $this->headers)->assertSuccessful();
+        $reversal = StockMovement::query()->findOrFail((int) $voided->refresh()->reversed_by_id);
+        JournalEntry::query()->whereKey((int) $reversal->journal_entry_id)->update(['status' => 'posted']);
+
+        $migration = require database_path('migrations/tenant/2026_12_28_000001_void_reversal_journals_of_voided_stock_movements.php');
+        $default = config('database.default');
+        config(['database.default' => 'tenant']);
+        try {
+            $migration->up();
+            $migration->up();
+        } finally {
+            config(['database.default' => $default]);
+        }
+
+        $this->assertLedgerAndValuationAgree(1000.0);
+    }
+
     public function test_voids_a_draft_movement_without_creating_reversal_journal(): void
     {
         $movement = $this->createDraftAdjustmentInMovement();
@@ -170,6 +210,17 @@ class StockMovementVoidTest extends TenantTestCase
             ->assertSuccessful();
 
         return $movement->refresh();
+    }
+
+    private function assertLedgerAndValuationAgree(float $expected): void
+    {
+        $posted = JournalEntryLine::query()
+            ->where('account_id', $this->inventoryAccountId)
+            ->whereHas('journalEntry', fn ($query) => $query->where('status', 'posted')->where('is_obsolete', false));
+        $this->assertSame($expected, round((float) (clone $posted)->sum('debit') - (float) (clone $posted)->sum('credit'), 2));
+
+        $valuation = app(InventoryValuationService::class)->valuationAsOf('2026-01-31');
+        $this->assertSame($expected, round((float) collect($valuation['rows'])->sum('total_value'), 2));
     }
 
     private function postedDebitForInventoryAccount(): float

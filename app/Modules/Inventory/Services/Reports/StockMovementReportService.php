@@ -17,7 +17,8 @@ class StockMovementReportService
         if ($includeVoid) {
             $q->whereIn('stock_movements.status', ['posted', 'void']);
         } else {
-            $q->where('stock_movements.status', 'posted');
+            // Mutasi batal tidak tampil, jadi pembaliknya juga tidak (keduanya tampil lewat include_void).
+            $q->where('stock_movements.status', 'posted')->whereNull('stock_movements.reversal_of_id');
         }
 
         if (! empty($filters['product_id'])) {
@@ -88,7 +89,8 @@ class StockMovementReportService
         if ($includeVoid) {
             $q->whereIn('stock_movements.status', ['posted', 'void']);
         } else {
-            $q->where('stock_movements.status', 'posted');
+            // Mutasi batal tidak tampil, jadi pembaliknya juga tidak (keduanya tampil lewat include_void).
+            $q->where('stock_movements.status', 'posted')->whereNull('stock_movements.reversal_of_id');
         }
 
         if (! empty($filters['product_id'])) {

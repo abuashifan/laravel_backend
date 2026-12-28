@@ -23,6 +23,7 @@ use App\Modules\Sales\Models\SalesReturn;
 use App\Modules\Sales\Models\SalesReturnRefund;
 use App\Modules\Sales\Services\ARSubsidiaryLedgerService;
 use App\Shared\AccountMapping\AccountMappingKey;
+use App\Shared\Costing\NetUnitCost;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -94,6 +95,9 @@ class ReconciliationReportService
     public function inventory(array $filters = []): array
     {
         $filters = $this->normalizeFilters($filters);
+        // Nilai stok adalah saldo kumulatif, jadi buku besarnya juga harus kumulatif. Kalau dibatasi
+        // tanggal awal, saldo sebelum periode hilang dan selalu muncul selisih palsu.
+        unset($filters['start_date'], $filters['date_from']);
         $valuation = ! empty($filters['as_of_date'])
             ? $this->inventoryValuation->valuationAsOf((string) $filters['as_of_date'], $filters)
             : $this->inventoryValuation->currentValuation($filters);
@@ -145,6 +149,7 @@ class ReconciliationReportService
             ->leftJoin('contacts as c', 'c.id', '=', 'gr.vendor_id')
             ->leftJoin('products as p', 'p.id', '=', 'grl.product_id')
             ->leftJoin('purchase_order_lines as pol', 'pol.id', '=', 'grl.purchase_order_line_id')
+            ->leftJoin('purchase_orders as po', 'po.id', '=', 'pol.purchase_order_id')
             ->whereNotIn('gr.status', ['draft', 'cancelled', 'void']);
 
         $this->applyDateFilters($query, 'gr.receipt_date', $filters);
@@ -168,8 +173,17 @@ class ReconciliationReportService
             'p.product_name',
             'grl.quantity',
             'grl.billed_quantity',
-            'pol.unit_price',
+            'pol.purchase_order_id',
+            'pol.quantity as order_quantity',
+            'pol.subtotal_after_discount as order_line_net',
+            'po.subtotal_after_discount as order_net',
         ])->orderBy('gr.receipt_date')->orderBy('gr.id')->get();
+
+        $orderLinesNet = DB::connection('tenant')->table('purchase_order_lines')
+            ->whereIn('purchase_order_id', $records->pluck('purchase_order_id')->filter()->unique()->values()->all())
+            ->selectRaw('purchase_order_id, SUM(subtotal_after_discount) as net')
+            ->groupBy('purchase_order_id')
+            ->pluck('net', 'purchase_order_id');
 
         $glByReceipt = $interimId ? $this->grniGlByReceipt($interimId, $filters) : collect();
 
@@ -177,7 +191,8 @@ class ReconciliationReportService
             $received = (float) $record->quantity;
             $billed = (float) $record->billed_quantity;
             $outstandingQty = round($received - $billed, 4);
-            $estimated = round($outstandingQty * (float) ($record->unit_price ?? 0), 2);
+            $unitCost = NetUnitCost::of((float) $record->order_line_net, (float) $record->order_quantity, (float) ($orderLinesNet[$record->purchase_order_id] ?? 0), (float) $record->order_net);
+            $estimated = round($outstandingQty * $unitCost, 2);
             $gl = round((float) ($glByReceipt->get((int) $record->goods_receipt_id) ?? 0), 2);
             $difference = round($estimated - $gl, 2);
 
@@ -219,7 +234,7 @@ class ReconciliationReportService
     {
         $filters = $this->normalizeFilters($filters);
         $query = CustomerDeposit::query()->with('customer')
-            ->whereIn('status', ['posted', 'partially_allocated', 'refunded']);
+            ->whereIn('status', ['posted', 'partially_allocated', 'fully_allocated', 'refunded']);
 
         $this->applyEloquentDateFilters($query, 'deposit_date', $filters);
         if (! empty($filters['customer_id'])) {
@@ -251,7 +266,7 @@ class ReconciliationReportService
     {
         $filters = $this->normalizeFilters($filters);
         $query = VendorDeposit::query()->with('vendor')
-            ->whereIn('status', ['posted', 'partially_allocated', 'refunded']);
+            ->whereIn('status', ['posted', 'partially_allocated', 'fully_allocated', 'refunded']);
 
         $this->applyEloquentDateFilters($query, 'deposit_date', $filters);
         if (! empty($filters['vendor_id'])) {
@@ -396,18 +411,23 @@ class ReconciliationReportService
     {
         $out = collect();
 
-        $stockRows = $this->baseJournalLineQuery($filters)
-            ->join('stock_movements as sm', function ($join) {
-                $join->on('sm.id', '=', 'je.source_id')->where('je.source_type', '=', 'stock_movement');
-            })
-            ->where('sm.source_type', 'goods_receipt')
+        // journal_entries.source_id bertipe teks, jadi tidak di-join ke stock_movements.id (angka):
+        // Postgres menolaknya walau SQLite membolehkan. Dipetakan lewat dua query.
+        $balances = $this->baseJournalLineQuery($filters)
+            ->where('je.source_type', 'stock_movement')
+            ->whereNotNull('je.source_id')
             ->where('jel.account_id', $interimAccountId)
-            ->selectRaw('sm.source_id as receipt_id, COALESCE(SUM(jel.credit - jel.debit),0) as balance')
-            ->groupBy('sm.source_id')
-            ->pluck('balance', 'receipt_id');
+            ->selectRaw('je.source_id as movement_id, COALESCE(SUM(jel.credit - jel.debit),0) as balance')
+            ->groupBy('je.source_id')
+            ->pluck('balance', 'movement_id');
 
-        foreach ($stockRows as $receiptId => $balance) {
-            $out[(int) $receiptId] = round((float) $balance, 2);
+        $receiptByMovement = DB::connection('tenant')->table('stock_movements')
+            ->where('source_type', 'goods_receipt')
+            ->whereIn('id', $balances->keys()->map(fn ($id): int => (int) $id)->all())
+            ->pluck('source_id', 'id');
+
+        foreach ($receiptByMovement as $movementId => $receiptId) {
+            $out[(int) $receiptId] = round((float) ($out[(int) $receiptId] ?? 0) + (float) ($balances[$movementId] ?? 0), 2);
         }
 
         $billRows = $this->baseJournalLineQuery($filters)
