@@ -116,6 +116,28 @@ class CashFlowDepartmentAndInvoicePeriodTest extends SalesTestCase
         $this->assertSame('2026-04-10', $row['invoice_date']);
     }
 
+    public function test_invoice_period_report_includes_a_deposit_that_is_fully_allocated(): void
+    {
+        $ctx = $this->setUpTenant();
+        $cash = $this->seedMappings();
+        $customer = $this->createCustomer(['name' => 'Bu Sari']);
+        $invoice = $this->invoice($ctx, '2026-05-20', [['SPP', 300, null, 0]], $customer);
+
+        // Uang muka 300 dipakai habis untuk satu faktur -> status fully_allocated.
+        $dep = $this->postJson('/api/sales/customer-deposits', ['deposit_date' => '2026-05-10', 'customer_id' => $customer, 'cash_bank_account_id' => $cash, 'amount' => 300], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/sales/customer-deposits/'.$dep['id'].'/post', [], $ctx['headers'])->assertOk();
+        $this->postJson('/api/sales/customer-deposits/'.$dep['id'].'/allocate-to-invoice/'.$invoice['id'], ['amount' => 300], $ctx['headers'])->assertOk();
+        $this->assertSame('fully_allocated', $this->getJson('/api/sales/customer-deposits/'.$dep['id'], $ctx['headers'])->json('data.status'));
+
+        $res = $this->getJson('/api/reports/cash-flow-invoice-period?type=sales&start_date=2026-05-01&end_date=2026-05-31', $ctx['headers'])->assertOk();
+        $this->assertEquals(300.0, (float) $res->json('data.summary.deposit_allocated'));
+        $this->assertEquals(0.0, (float) $res->json('data.summary.deposit_unallocated'));
+
+        // Total uang masuk = kas masuk di arus kas langsung.
+        $plain = (float) $this->getJson('/api/reports/cash-flow-direct?start_date=2026-05-01&end_date=2026-05-31', $ctx['headers'])->json('data.summary.cash_in');
+        $this->assertEquals($plain, (float) $res->json('data.summary.total'));
+    }
+
     public function test_invoice_period_report_validates_type(): void
     {
         $ctx = $this->setUpTenant();
