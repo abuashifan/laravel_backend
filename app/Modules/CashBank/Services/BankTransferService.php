@@ -12,6 +12,7 @@ use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\TracksDocumentHistory;
 use App\Shared\TransactionLifecycle\TransactionDateGuardService;
 use App\Shared\TransactionLifecycle\TransactionDependents;
@@ -108,7 +109,9 @@ class BankTransferService
      */
     public function update(BankTransfer $transfer, array $data): BankTransfer
     {
-        return $this->withDocumentHistory($transfer, fn (): BankTransfer => $this->applyUpdate($transfer, $data));
+        return DocumentLock::run($transfer, function () use ($transfer, $data): BankTransfer {
+            return $this->withDocumentHistory($transfer, fn (): BankTransfer => $this->applyUpdate($transfer, $data));
+        });
     }
 
     private function applyUpdate(BankTransfer $transfer, array $data): BankTransfer
@@ -139,17 +142,17 @@ class BankTransferService
      */
     public function delete(BankTransfer $transfer, ?string $reason = null): void
     {
-        $this->changePolicy()->assertDocumentChange(
-            TransactionPolicyService::CHANGE_DELETE,
-            TransactionModule::CASH_BANK,
-            (string) $transfer->status,
-            $this->dependents($transfer),
-            $transfer->transfer_date?->toDateString(),
-        );
+        DocumentLock::run($transfer, function () use ($transfer, $reason): void {
+            $this->changePolicy()->assertDocumentChange(
+                TransactionPolicyService::CHANGE_DELETE,
+                TransactionModule::CASH_BANK,
+                (string) $transfer->status,
+                $this->dependents($transfer),
+                $transfer->transfer_date?->toDateString(),
+            );
 
-        $reason = trim((string) $reason);
+            $reason = trim((string) $reason);
 
-        DB::connection('tenant')->transaction(function () use ($transfer, $reason): void {
             if (in_array($transfer->status, ['draft'], true)) {
                 $this->auditLogService?->logSuccess(['event' => 'cash_bank.bank_transfer_deleted', 'module' => 'cash_bank', 'record_type' => 'bank_transfer', 'record_id' => $transfer->id, 'record_number' => $transfer->transfer_number, 'user_id' => auth()->id(), 'metadata' => ['reason' => $reason, 'permanent' => true]], tenant: true);
                 if (method_exists($transfer, 'lines')) {
@@ -210,22 +213,22 @@ class BankTransferService
 
     public function post(BankTransfer $transfer): BankTransfer
     {
-        if ($transfer->status === 'posted') {
-            return $transfer;
-        }
-        $this->guardDate((string) $transfer->transfer_date);
+        return DocumentLock::run($transfer, function () use ($transfer): BankTransfer {
+            if ($transfer->status === 'posted') {
+                return $transfer;
+            }
+            $this->guardDate((string) $transfer->transfer_date);
 
-        $fromId = (int) $transfer->from_cash_bank_account_id;
-        $toId = (int) $transfer->to_cash_bank_account_id;
+            $fromId = (int) $transfer->from_cash_bank_account_id;
+            $toId = (int) $transfer->to_cash_bank_account_id;
 
-        if (! $this->cashBankAccountService->isCashBankAccount($fromId) || ! $this->cashBankAccountService->isCashBankAccount($toId)) {
-            throw ApiException::make('CASH_BANK_ACCOUNT_REQUIRED', 'Both from/to accounts must be cash/bank marked COA.', 422);
-        }
-        if ($fromId === $toId) {
-            throw ApiException::make('SAME_ACCOUNT_NOT_ALLOWED', 'From and to cash/bank accounts must be different.', 422);
-        }
+            if (! $this->cashBankAccountService->isCashBankAccount($fromId) || ! $this->cashBankAccountService->isCashBankAccount($toId)) {
+                throw ApiException::make('CASH_BANK_ACCOUNT_REQUIRED', 'Both from/to accounts must be cash/bank marked COA.', 422);
+            }
+            if ($fromId === $toId) {
+                throw ApiException::make('SAME_ACCOUNT_NOT_ALLOWED', 'From and to cash/bank accounts must be different.', 422);
+            }
 
-        return DB::connection('tenant')->transaction(function () use ($transfer) {
             $journal = $this->journal($transfer);
             $transfer->status = 'posted';
             $transfer->journal_entry_id = $journal->id;
@@ -239,13 +242,13 @@ class BankTransferService
 
     public function void(BankTransfer $transfer, ?string $reason = null): BankTransfer
     {
-        if ($transfer->status === 'void') {
-            throw ApiException::make('BANK_TRANSFER_ALREADY_VOID', 'Bank transfer already void.', 422);
-        }
-        $reason = $this->voidEffectService->requireReason($reason);
-        $this->guardDate((string) $transfer->transfer_date, 'void');
+        return DocumentLock::run($transfer, function () use ($transfer, $reason): BankTransfer {
+            if ($transfer->status === 'void') {
+                throw ApiException::make('BANK_TRANSFER_ALREADY_VOID', 'Bank transfer already void.', 422);
+            }
+            $reason = $this->voidEffectService->requireReason($reason);
+            $this->guardDate((string) $transfer->transfer_date, 'void');
 
-        return DB::connection('tenant')->transaction(function () use ($transfer, $reason) {
             $journalIds = $this->voidEffectService->voidJournalsForSource('bank_transfer', (int) $transfer->id, $reason);
             $transfer->status = 'void';
             $transfer->voided_by = auth()->id();

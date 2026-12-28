@@ -19,6 +19,7 @@ use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\TracksDocumentHistory;
 use App\Shared\TransactionLifecycle\TransactionDateGuardService;
 use App\Shared\TransactionLifecycle\TransactionDependents;
@@ -226,54 +227,58 @@ class SalesReturnService
      */
     public function createFromSalesInvoice(SalesInvoice $invoice, array $overrides = []): SalesReturn
     {
-        $this->guardReturnableInvoice($invoice);
-        $invoice->loadMissing('lines');
-        $requested = collect((array) ($overrides['lines'] ?? []))->keyBy(fn (array $line) => (string) ($line['sales_invoice_line_id'] ?? $line['source_line_id'] ?? ''));
-        $lines = $invoice->lines->map(function (SalesInvoiceLine $line) use ($requested): ?array {
-            $remaining = max(0, (float) $line->quantity - (float) $line->returned_quantity);
-            if ($remaining <= 0 || ($requested->isNotEmpty() && ! $requested->has((string) $line->id))) {
-                return null;
-            }
-            $quantity = $requested->isEmpty() ? $remaining : (float) ($requested->get((string) $line->id)['quantity'] ?? 0);
-            if ($quantity <= 0 || $quantity > $remaining) {
-                throw ApiException::make('RETURN_QUANTITY_EXCEEDS_INVOICED', 'Return quantity exceeds invoiced quantity.', 422);
+        return DocumentLock::run($invoice, function () use ($invoice, $overrides): SalesReturn {
+            $this->guardReturnableInvoice($invoice);
+            $invoice->loadMissing('lines');
+            $requested = collect((array) ($overrides['lines'] ?? []))->keyBy(fn (array $line) => (string) ($line['sales_invoice_line_id'] ?? $line['source_line_id'] ?? ''));
+            $lines = $invoice->lines->map(function (SalesInvoiceLine $line) use ($requested): ?array {
+                $remaining = max(0, (float) $line->quantity - (float) $line->returned_quantity);
+                if ($remaining <= 0 || ($requested->isNotEmpty() && ! $requested->has((string) $line->id))) {
+                    return null;
+                }
+                $quantity = $requested->isEmpty() ? $remaining : (float) ($requested->get((string) $line->id)['quantity'] ?? 0);
+                if ($quantity <= 0 || $quantity > $remaining) {
+                    throw ApiException::make('RETURN_QUANTITY_EXCEEDS_INVOICED', 'Return quantity exceeds invoiced quantity.', 422);
+                }
+
+                return ['sales_invoice_line_id' => $line->id, 'quantity' => $quantity];
+            })->filter()->values()->all();
+            if ($lines === []) {
+                throw ApiException::make('SALES_INVOICE_FULLY_RETURNED', 'Faktur ini tidak punya sisa barang yang bisa diretur.', 422);
             }
 
-            return ['sales_invoice_line_id' => $line->id, 'quantity' => $quantity];
-        })->filter()->values()->all();
-        if ($lines === []) {
-            throw ApiException::make('SALES_INVOICE_FULLY_RETURNED', 'Faktur ini tidak punya sisa barang yang bisa diretur.', 422);
-        }
-
-        return $this->create(array_merge(['return_date' => now()->toDateString(), 'customer_id' => $invoice->customer_id, 'sales_invoice_id' => $invoice->id, 'currency_code' => $invoice->currency_code, 'exchange_rate' => $invoice->exchange_rate], $overrides, ['lines' => $lines]));
+            return $this->create(array_merge(['return_date' => now()->toDateString(), 'customer_id' => $invoice->customer_id, 'sales_invoice_id' => $invoice->id, 'currency_code' => $invoice->currency_code, 'exchange_rate' => $invoice->exchange_rate], $overrides, ['lines' => $lines]));
+        });
     }
 
     public function createFromDeliveryOrder(DeliveryOrder $deliveryOrder, array $overrides = []): SalesReturn
     {
-        if (in_array((string) $deliveryOrder->status, ['cancelled', 'void', 'closed'], true)) {
-            throw ApiException::make('SOURCE_NOT_CONVERTIBLE', 'Delivery order is not available for conversion.', 422);
-        }
-        $this->guardReturnableDelivery($deliveryOrder);
-
-        $deliveryOrder->loadMissing('lines');
-        $requested = collect((array) ($overrides['lines'] ?? []))->keyBy(fn (array $line) => (string) ($line['delivery_order_line_id'] ?? $line['source_line_id'] ?? ''));
-        $lines = $deliveryOrder->lines->map(function (DeliveryOrderLine $line) use ($requested): ?array {
-            $remaining = max(0, (float) $line->quantity - (float) $line->returned_quantity);
-            if ($remaining <= 0 || ($requested->isNotEmpty() && ! $requested->has((string) $line->id))) {
-                return null;
+        return DocumentLock::run($deliveryOrder, function () use ($deliveryOrder, $overrides): SalesReturn {
+            if (in_array((string) $deliveryOrder->status, ['cancelled', 'void', 'closed'], true)) {
+                throw ApiException::make('SOURCE_NOT_CONVERTIBLE', 'Delivery order is not available for conversion.', 422);
             }
-            $quantity = $requested->isEmpty() ? $remaining : (float) ($requested->get((string) $line->id)['quantity'] ?? 0);
-            if ($quantity <= 0 || $quantity > $remaining) {
-                throw ApiException::make('RETURN_QUANTITY_EXCEEDS_DELIVERED', 'Return quantity exceeds delivered quantity.', 422);
+            $this->guardReturnableDelivery($deliveryOrder);
+
+            $deliveryOrder->loadMissing('lines');
+            $requested = collect((array) ($overrides['lines'] ?? []))->keyBy(fn (array $line) => (string) ($line['delivery_order_line_id'] ?? $line['source_line_id'] ?? ''));
+            $lines = $deliveryOrder->lines->map(function (DeliveryOrderLine $line) use ($requested): ?array {
+                $remaining = max(0, (float) $line->quantity - (float) $line->returned_quantity);
+                if ($remaining <= 0 || ($requested->isNotEmpty() && ! $requested->has((string) $line->id))) {
+                    return null;
+                }
+                $quantity = $requested->isEmpty() ? $remaining : (float) ($requested->get((string) $line->id)['quantity'] ?? 0);
+                if ($quantity <= 0 || $quantity > $remaining) {
+                    throw ApiException::make('RETURN_QUANTITY_EXCEEDS_DELIVERED', 'Return quantity exceeds delivered quantity.', 422);
+                }
+
+                return ['delivery_order_line_id' => $line->id, 'quantity' => $quantity];
+            })->filter()->values()->all();
+            if ($lines === []) {
+                throw ApiException::make('DELIVERY_ORDER_FULLY_RETURNED', 'Pengiriman ini tidak punya sisa barang yang bisa diretur.', 422);
             }
 
-            return ['delivery_order_line_id' => $line->id, 'quantity' => $quantity];
-        })->filter()->values()->all();
-        if ($lines === []) {
-            throw ApiException::make('DELIVERY_ORDER_FULLY_RETURNED', 'Pengiriman ini tidak punya sisa barang yang bisa diretur.', 422);
-        }
-
-        return $this->create(array_merge(['return_date' => now()->toDateString(), 'customer_id' => $deliveryOrder->customer_id, 'delivery_order_id' => $deliveryOrder->id], $overrides, ['lines' => $lines]));
+            return $this->create(array_merge(['return_date' => now()->toDateString(), 'customer_id' => $deliveryOrder->customer_id, 'delivery_order_id' => $deliveryOrder->id], $overrides, ['lines' => $lines]));
+        });
     }
 
     /**
@@ -282,7 +287,9 @@ class SalesReturnService
      */
     public function update(SalesReturn $return, array $data): SalesReturn
     {
-        return $this->withDocumentHistory($return, fn (): SalesReturn => $this->applyUpdate($return, $data));
+        return DocumentLock::run($return, function () use ($return, $data): SalesReturn {
+            return $this->withDocumentHistory($return, fn (): SalesReturn => $this->applyUpdate($return, $data));
+        });
     }
 
     private function applyUpdate(SalesReturn $return, array $data): SalesReturn
@@ -322,17 +329,17 @@ class SalesReturnService
      */
     public function delete(SalesReturn $return, ?string $reason = null): void
     {
-        $this->changePolicy()->assertDocumentChange(
-            TransactionPolicyService::CHANGE_DELETE,
-            TransactionModule::SALES,
-            (string) $return->status,
-            $this->dependents($return),
-            $return->return_date?->toDateString(),
-        );
+        DocumentLock::run($return, function () use ($return, $reason): void {
+            $this->changePolicy()->assertDocumentChange(
+                TransactionPolicyService::CHANGE_DELETE,
+                TransactionModule::SALES,
+                (string) $return->status,
+                $this->dependents($return),
+                $return->return_date?->toDateString(),
+            );
 
-        $reason = trim((string) $reason);
+            $reason = trim((string) $reason);
 
-        DB::connection('tenant')->transaction(function () use ($return, $reason): void {
             if (in_array($return->status, ['draft', 'approved'], true)) {
                 $this->auditSales($this->auditLogService, 'sales_return.deleted', 'sales', $return, 'return_number', ['reason' => $reason, 'permanent' => true]);
                 if (method_exists($return, 'lines')) {
@@ -394,27 +401,31 @@ class SalesReturnService
 
     public function approve(SalesReturn $return): SalesReturn
     {
-        if ($return->status !== 'draft') {
-            throw ApiException::make('INVALID_SALES_RETURN_STATUS', 'Invalid sales return status transition.', 422);
-        } $return->status = 'approved';
-        $return->approved_by = auth()->id();
-        $return->approved_at = now();
-        $return->save();
+        return DocumentLock::run($return, function () use ($return): SalesReturn {
+            if ($return->status !== 'draft') {
+                throw ApiException::make('INVALID_SALES_RETURN_STATUS', 'Invalid sales return status transition.', 422);
+            } $return->status = 'approved';
+            $return->approved_by = auth()->id();
+            $return->approved_at = now();
+            $return->save();
 
-        return $return->refresh()->load('lines');
+            return $return->refresh()->load('lines');
+        });
     }
 
     public function post(SalesReturn $return): SalesReturn
     {
-        if (! in_array($return->status, ['draft', 'approved'], true)) {
-            throw ApiException::make('INVALID_SALES_RETURN_STATUS', 'Sales return cannot be posted.', 422);
-        }
-        $this->guardDate((string) $return->return_date);
-        $this->assertMapping('sales.return');
+        return DocumentLock::run($return, function () use ($return): SalesReturn {
+            if (! in_array($return->status, ['draft', 'approved'], true)) {
+                throw ApiException::make('INVALID_SALES_RETURN_STATUS', 'Sales return cannot be posted.', 422);
+            }
+            $this->guardDate((string) $return->return_date);
+            $this->assertMapping('sales.return');
 
-        return DB::connection('tenant')->transaction(function () use ($return) {
             $return->load('lines');
             // Dua draft retur dari faktur yang sama bisa sama-sama lolos saat dibuat; cek lagi sebelum efeknya berlaku.
+            DocumentLock::source(SalesInvoice::class, $return->sales_invoice_id, 'Faktur');
+            DocumentLock::source(DeliveryOrder::class, $return->delivery_order_id, 'Pengiriman');
             $this->validateReturnedQuantities($return->lines->toArray());
             $journal = $this->journal($return);
             $return->journal_entry_id = $journal->id;
@@ -431,17 +442,17 @@ class SalesReturnService
 
     public function void(SalesReturn $return, ?string $reason = null): SalesReturn
     {
-        if ($return->status === 'void') {
-            throw ApiException::make('SALES_RETURN_ALREADY_VOID', 'Sales return already void.', 422);
-        }
-        $reason = $this->voidEffectService->requireReason($reason);
-        $this->guardDate((string) $return->return_date, 'void');
-        $refunds = $this->dependents($return);
-        if ($refunds !== []) {
-            throw ApiException::make('TRANSACTION_HAS_DEPENDENCY', 'Batalkan pengembalian dana retur ini lebih dulu.', 422, ['dependents' => $refunds]);
-        }
+        return DocumentLock::run($return, function () use ($return, $reason): SalesReturn {
+            if ($return->status === 'void') {
+                throw ApiException::make('SALES_RETURN_ALREADY_VOID', 'Sales return already void.', 422);
+            }
+            $reason = $this->voidEffectService->requireReason($reason);
+            $this->guardDate((string) $return->return_date, 'void');
+            $refunds = $this->dependents($return);
+            if ($refunds !== []) {
+                throw ApiException::make('TRANSACTION_HAS_DEPENDENCY', 'Batalkan pengembalian dana retur ini lebih dulu.', 422, ['dependents' => $refunds]);
+            }
 
-        return DB::connection('tenant')->transaction(function () use ($return, $reason) {
             [$journalIds, $movementIds] = $this->reversePostingEffects($return, $reason);
             $return->status = 'void';
             $return->voided_by = auth()->id();
@@ -558,14 +569,14 @@ class SalesReturnService
     {
         foreach ($lines as $i => $line) {
             if ($line['sales_invoice_line_id']) {
-                $invoiceLine = SalesInvoiceLine::query()->findOrFail((int) $line['sales_invoice_line_id']);
+                $invoiceLine = SalesInvoiceLine::query()->lockForUpdate()->findOrFail((int) $line['sales_invoice_line_id']);
                 $currentQty = $current ? (float) $current->lines()->where('sales_invoice_line_id', $invoiceLine->id)->sum('quantity') : 0.0;
                 $remaining = max(0, (float) $invoiceLine->quantity - (float) $invoiceLine->returned_quantity + $currentQty);
                 if ((float) $line['quantity'] > $remaining) {
                     throw ApiException::make('RETURN_QUANTITY_EXCEEDS_INVOICED', 'Return quantity exceeds invoiced quantity.', 422, ['lines.'.$i.'.quantity' => ['Jumlah retur melebihi sisa yang bisa diretur (sisa '.rtrim(rtrim(number_format($remaining, 4, '.', ''), '0'), '.').').']]);
                 }
             } if ($line['delivery_order_line_id']) {
-                $deliveryLine = DeliveryOrderLine::query()->findOrFail((int) $line['delivery_order_line_id']);
+                $deliveryLine = DeliveryOrderLine::query()->lockForUpdate()->findOrFail((int) $line['delivery_order_line_id']);
                 $currentQty = $current ? (float) $current->lines()->where('delivery_order_line_id', $deliveryLine->id)->sum('quantity') : 0.0;
                 $remaining = max(0, (float) $deliveryLine->quantity - (float) $deliveryLine->returned_quantity + $currentQty);
                 if ((float) $line['quantity'] > $remaining) {

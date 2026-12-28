@@ -24,6 +24,7 @@ use App\Shared\DocumentNumbering\DocumentNumberService;
 use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\PaymentTermDueDateService;
 use App\Shared\TransactionLifecycle\TracksDocumentHistory;
 use App\Shared\TransactionLifecycle\TransactionDateGuardService;
@@ -153,7 +154,9 @@ class SalesInvoiceService
      */
     public function update(SalesInvoice $invoice, array $data): SalesInvoice
     {
-        return $this->withDocumentHistory($invoice, fn (): SalesInvoice => $this->applyUpdate($invoice, $data));
+        return DocumentLock::run($invoice, function () use ($invoice, $data): SalesInvoice {
+            return $this->withDocumentHistory($invoice, fn (): SalesInvoice => $this->applyUpdate($invoice, $data));
+        });
     }
 
     private function applyUpdate(SalesInvoice $invoice, array $data): SalesInvoice
@@ -192,17 +195,17 @@ class SalesInvoiceService
      */
     public function delete(SalesInvoice $invoice, ?string $reason = null): void
     {
-        $this->changePolicy()->assertDocumentChange(
-            TransactionPolicyService::CHANGE_DELETE,
-            TransactionModule::SALES,
-            (string) $invoice->status,
-            $this->dependents($invoice),
-            $invoice->invoice_date?->toDateString(),
-        );
+        DocumentLock::run($invoice, function () use ($invoice, $reason): void {
+            $this->changePolicy()->assertDocumentChange(
+                TransactionPolicyService::CHANGE_DELETE,
+                TransactionModule::SALES,
+                (string) $invoice->status,
+                $this->dependents($invoice),
+                $invoice->invoice_date?->toDateString(),
+            );
 
-        $reason = trim((string) $reason);
+            $reason = trim((string) $reason);
 
-        DB::connection('tenant')->transaction(function () use ($invoice, $reason): void {
             if (in_array($invoice->status, ['draft', 'approved'], true)) {
                 $this->auditSales($this->auditLogService, 'sales_invoice.deleted', 'sales', $invoice, 'invoice_number', ['reason' => $reason, 'permanent' => true]);
                 $invoice->lines()->delete();
@@ -290,129 +293,138 @@ class SalesInvoiceService
 
     public function createFromSalesOrder(SalesOrder $order, array $overrides = []): SalesInvoice
     {
-        $this->guardConvertibleSource($order->status, 'sales order');
-        $order->loadMissing('lines');
-        $lines = $this->salesOrderInvoiceLines($order, (array) ($overrides['lines'] ?? []));
-        $data = array_merge([
-            'invoice_date' => now()->toDateString(),
-            'customer_id' => $order->customer_id,
-            'customer_address' => $order->customer_address,
-            'sales_order_id' => $order->id,
-            'salesperson_id' => $order->salesperson_id,
-            'currency_code' => $order->currency_code,
-            'exchange_rate' => $order->exchange_rate,
-            'is_taxable' => $order->is_taxable,
-            'tax_included' => $order->tax_included,
-            'header_discount_type' => $order->header_discount_type,
-            'header_discount_value' => $order->header_discount_value,
-            'source_type' => 'sales_order',
-            'source_id' => $order->id,
-            'source_number' => $order->order_number,
-            'source_revision' => $order->revision_no,
-            'lines' => $lines,
-        ], $overrides, ['lines' => $lines]);
+        return DocumentLock::run($order, function () use ($order, $overrides): SalesInvoice {
+            $this->guardConvertibleSource($order->status, 'sales order');
+            $order->loadMissing('lines');
+            $lines = $this->salesOrderInvoiceLines($order, (array) ($overrides['lines'] ?? []));
+            $data = array_merge([
+                'invoice_date' => now()->toDateString(),
+                'customer_id' => $order->customer_id,
+                'customer_address' => $order->customer_address,
+                'sales_order_id' => $order->id,
+                'salesperson_id' => $order->salesperson_id,
+                'currency_code' => $order->currency_code,
+                'exchange_rate' => $order->exchange_rate,
+                'is_taxable' => $order->is_taxable,
+                'tax_included' => $order->tax_included,
+                'header_discount_type' => $order->header_discount_type,
+                'header_discount_value' => $order->header_discount_value,
+                'source_type' => 'sales_order',
+                'source_id' => $order->id,
+                'source_number' => $order->order_number,
+                'source_revision' => $order->revision_no,
+                'lines' => $lines,
+            ], $overrides, ['lines' => $lines]);
 
-        if (! array_key_exists('applied_down_payment_amount', $data)) {
-            $data['applied_down_payment_amount'] = min($this->availableDownPaymentForOrder($order), $this->previewGrandTotal($data));
-        }
+            if (! array_key_exists('applied_down_payment_amount', $data)) {
+                $data['applied_down_payment_amount'] = min($this->availableDownPaymentForOrder($order), $this->previewGrandTotal($data));
+            }
 
-        return $this->create($data);
+            return $this->create($data);
+        });
     }
 
     public function createFromDeliveryOrder(DeliveryOrder $deliveryOrder, array $overrides = []): SalesInvoice
     {
-        if (! in_array($deliveryOrder->status, ['delivered', 'partially_invoiced'], true)) {
-            throw ApiException::make('DELIVERY_ORDER_NOT_DELIVERED', 'Only delivered delivery orders can be invoiced.', 422);
-        }
-        $deliveryOrder->loadMissing('lines');
-        $lines = $this->deliveryOrderInvoiceLines($deliveryOrder, (array) ($overrides['lines'] ?? []));
-        // Ada baris tanpa sumber harga: faktur tetap draft (tidak auto-post) supaya harganya bisa diisi dulu.
-        $invoicedLineIds = array_column($lines, 'delivery_order_line_id');
-        $hasUnpricedLine = $deliveryOrder->lines
-            ->filter(fn (DeliveryOrderLine $line): bool => in_array($line->id, $invoicedLineIds, true))
-            ->contains(fn (DeliveryOrderLine $line): bool => $this->deliveryLinePricingSource($line) === [null, null]);
+        return DocumentLock::run($deliveryOrder, function () use ($deliveryOrder, $overrides): SalesInvoice {
+            if (! in_array($deliveryOrder->status, ['delivered', 'partially_invoiced'], true)) {
+                throw ApiException::make('DELIVERY_ORDER_NOT_DELIVERED', 'Only delivered delivery orders can be invoiced.', 422);
+            }
+            $deliveryOrder->loadMissing('lines');
+            $lines = $this->deliveryOrderInvoiceLines($deliveryOrder, (array) ($overrides['lines'] ?? []));
+            // Ada baris tanpa sumber harga: faktur tetap draft (tidak auto-post) supaya harganya bisa diisi dulu.
+            $invoicedLineIds = array_column($lines, 'delivery_order_line_id');
+            $hasUnpricedLine = $deliveryOrder->lines
+                ->filter(fn (DeliveryOrderLine $line): bool => in_array($line->id, $invoicedLineIds, true))
+                ->contains(fn (DeliveryOrderLine $line): bool => $this->deliveryLinePricingSource($line) === [null, null]);
 
-        return $this->create(array_merge([
-            'invoice_date' => now()->toDateString(),
-            'customer_id' => $deliveryOrder->customer_id,
-            'delivery_order_id' => $deliveryOrder->id,
-            'sales_order_id' => $deliveryOrder->sales_order_id,
-            'customer_address' => $deliveryOrder->shipping_address,
-            'source_type' => 'delivery_order',
-            'source_id' => $deliveryOrder->id,
-            'source_number' => $deliveryOrder->delivery_number,
-            'source_revision' => $deliveryOrder->revision_no,
-            'lines' => $lines,
-        ], $overrides, ['lines' => $lines]), ['suppress_auto_post' => $hasUnpricedLine]);
+            return $this->create(array_merge([
+                'invoice_date' => now()->toDateString(),
+                'customer_id' => $deliveryOrder->customer_id,
+                'delivery_order_id' => $deliveryOrder->id,
+                'sales_order_id' => $deliveryOrder->sales_order_id,
+                'customer_address' => $deliveryOrder->shipping_address,
+                'source_type' => 'delivery_order',
+                'source_id' => $deliveryOrder->id,
+                'source_number' => $deliveryOrder->delivery_number,
+                'source_revision' => $deliveryOrder->revision_no,
+                'lines' => $lines,
+            ], $overrides, ['lines' => $lines]), ['suppress_auto_post' => $hasUnpricedLine]);
+        });
     }
 
     public function createFromProforma(ProformaInvoice $proforma, array $overrides = []): SalesInvoice
     {
-        if (in_array($proforma->status, ['converted', 'cancelled'], true)) {
-            throw ApiException::make('PROFORMA_NOT_CONVERTIBLE', 'Proforma invoice is not available for conversion.', 422);
-        }
-        $proforma->loadMissing('lines');
+        return DocumentLock::run($proforma, function () use ($proforma, $overrides): SalesInvoice {
+            if (in_array($proforma->status, ['converted', 'cancelled'], true)) {
+                throw ApiException::make('PROFORMA_NOT_CONVERTIBLE', 'Proforma invoice is not available for conversion.', 422);
+            }
+            $proforma->loadMissing('lines');
 
-        return $this->create(array_merge([
-            'invoice_date' => now()->toDateString(),
-            'customer_id' => $proforma->customer_id,
-            'customer_address' => $proforma->customer_address,
-            'proforma_invoice_id' => $proforma->id,
-            'salesperson_id' => $proforma->salesperson_id,
-            'currency_code' => $proforma->currency_code,
-            'exchange_rate' => $proforma->exchange_rate,
-            'is_taxable' => $proforma->is_taxable,
-            'tax_included' => $proforma->tax_included,
-            'header_discount_type' => $proforma->header_discount_type,
-            'header_discount_value' => $proforma->header_discount_value,
-            'source_type' => 'proforma_invoice',
-            'source_id' => $proforma->id,
-            'source_number' => $proforma->proforma_number,
-            'source_revision' => $proforma->revision_no,
-            'lines' => $proforma->lines->map(fn ($line) => array_merge($line->only([
-                'product_id', 'product_code', 'revenue_account_id', 'description', 'quantity', 'unit_id', 'unit_price',
-                'discount_type', 'discount_value', 'tax_id', 'tax_rate', 'warehouse_id',
-                'department_id', 'project_id', 'sort_order', 'metadata',
-            ]), [
-                'proforma_invoice_line_id' => $line->id,
-                'source_line_type' => 'proforma_invoice_line',
-                'source_line_id' => $line->id,
-            ]))->toArray(),
-        ], $overrides));
+            return $this->create(array_merge([
+                'invoice_date' => now()->toDateString(),
+                'customer_id' => $proforma->customer_id,
+                'customer_address' => $proforma->customer_address,
+                'proforma_invoice_id' => $proforma->id,
+                'salesperson_id' => $proforma->salesperson_id,
+                'currency_code' => $proforma->currency_code,
+                'exchange_rate' => $proforma->exchange_rate,
+                'is_taxable' => $proforma->is_taxable,
+                'tax_included' => $proforma->tax_included,
+                'header_discount_type' => $proforma->header_discount_type,
+                'header_discount_value' => $proforma->header_discount_value,
+                'source_type' => 'proforma_invoice',
+                'source_id' => $proforma->id,
+                'source_number' => $proforma->proforma_number,
+                'source_revision' => $proforma->revision_no,
+                'lines' => $proforma->lines->map(fn ($line) => array_merge($line->only([
+                    'product_id', 'product_code', 'revenue_account_id', 'description', 'quantity', 'unit_id', 'unit_price',
+                    'discount_type', 'discount_value', 'tax_id', 'tax_rate', 'warehouse_id',
+                    'department_id', 'project_id', 'sort_order', 'metadata',
+                ]), [
+                    'proforma_invoice_line_id' => $line->id,
+                    'source_line_type' => 'proforma_invoice_line',
+                    'source_line_id' => $line->id,
+                ]))->toArray(),
+            ], $overrides));
+        });
     }
 
     public function approve(SalesInvoice $invoice): SalesInvoice
     {
-        if ($invoice->status !== 'draft') {
-            throw ApiException::make('INVALID_SALES_INVOICE_STATUS', 'Invalid sales invoice status transition.', 422);
-        }
+        return DocumentLock::run($invoice, function () use ($invoice): SalesInvoice {
+            if ($invoice->status !== 'draft') {
+                throw ApiException::make('INVALID_SALES_INVOICE_STATUS', 'Invalid sales invoice status transition.', 422);
+            }
 
-        $invoice->status = 'approved';
-        $invoice->approved_by = auth()->id();
-        $invoice->approved_at = now();
-        $invoice->save();
+            $invoice->status = 'approved';
+            $invoice->approved_by = auth()->id();
+            $invoice->approved_at = now();
+            $invoice->save();
 
-        return $invoice->refresh()->load('lines', 'customer');
+            return $invoice->refresh()->load('lines', 'customer');
+        });
     }
 
     public function post(SalesInvoice $invoice, ?float $appliedDownPaymentAmount = null): SalesInvoice
     {
-        if (! in_array($invoice->status, ['draft', 'approved'], true)) {
-            throw ApiException::make('INVALID_SALES_INVOICE_STATUS', 'Invoice cannot be posted from current status.', 422);
-        }
+        return DocumentLock::run($invoice, function () use ($invoice, $appliedDownPaymentAmount): SalesInvoice {
+            if (! in_array($invoice->status, ['draft', 'approved'], true)) {
+                throw ApiException::make('INVALID_SALES_INVOICE_STATUS', 'Invoice cannot be posted from current status.', 422);
+            }
 
-        $dateCheck = $this->dateGuardService->check((string) $invoice->invoice_date, 'post', 'sales');
-        if ($dateCheck->denied()) {
-            $arr = $dateCheck->toArray();
-            throw ApiException::make((string) $arr['code'], (string) $arr['message'], 422, (array) $arr['reasons'], (array) $arr['meta']);
-        }
+            $dateCheck = $this->dateGuardService->check((string) $invoice->invoice_date, 'post', 'sales');
+            if ($dateCheck->denied()) {
+                $arr = $dateCheck->toArray();
+                throw ApiException::make((string) $arr['code'], (string) $arr['message'], 422, (array) $arr['reasons'], (array) $arr['meta']);
+            }
 
-        if ((float) $invoice->tax_total > 0) {
-            $this->assertMapping('sales.tax_output');
-        }
+            if ((float) $invoice->tax_total > 0) {
+                $this->assertMapping('sales.tax_output');
+            }
 
-        return DB::connection('tenant')->transaction(function () use ($invoice, $appliedDownPaymentAmount) {
             $invoice->load('lines', 'customer');
+            DocumentLock::source(DeliveryOrder::class, $invoice->delivery_order_id, 'Pengiriman');
             $this->validateSourceRemainingQuantities($invoice);
             if (! $invoice->delivery_order_id) {
                 $this->validateStockWarehousesForSalesLines($invoice->lines->toArray());
@@ -446,20 +458,21 @@ class SalesInvoiceService
 
     public function void(SalesInvoice $invoice, ?string $reason = null): SalesInvoice
     {
-        if ($invoice->status === 'void') {
-            throw ApiException::make('SALES_INVOICE_ALREADY_VOID', 'Sales invoice already void.', 422);
-        }
-        $reason = $this->voidEffectService->requireReason($reason);
-        $this->guardVoidDate((string) $invoice->invoice_date);
+        return DocumentLock::run($invoice, function () use ($invoice, $reason): SalesInvoice {
+            if ($invoice->status === 'void') {
+                throw ApiException::make('SALES_INVOICE_ALREADY_VOID', 'Sales invoice already void.', 422);
+            }
+            $reason = $this->voidEffectService->requireReason($reason);
+            $this->guardVoidDate((string) $invoice->invoice_date);
 
-        if (SalesReceipt::query()->where('sales_invoice_id', $invoice->id)->where('status', 'posted')->exists()) {
-            throw ApiException::make('SALES_INVOICE_HAS_RECEIPT', 'Void posted receipts before voiding this invoice.', 422);
-        }
-        if (SalesReturn::query()->where('sales_invoice_id', $invoice->id)->where('status', 'posted')->exists()) {
-            throw ApiException::make('SALES_INVOICE_HAS_RETURN', 'Void posted returns before voiding this invoice.', 422);
-        }
+            $receiptIds = SalesReceiptLine::query()->where('sales_invoice_id', $invoice->id)->select('sales_receipt_id');
+            if (SalesReceipt::query()->where('status', 'posted')->where(fn ($q) => $q->where('sales_invoice_id', $invoice->id)->orWhereIn('id', $receiptIds))->exists()) {
+                throw ApiException::make('SALES_INVOICE_HAS_RECEIPT', 'Void posted receipts before voiding this invoice.', 422);
+            }
+            if (SalesReturn::query()->where('sales_invoice_id', $invoice->id)->where('status', 'posted')->exists()) {
+                throw ApiException::make('SALES_INVOICE_HAS_RETURN', 'Void posted returns before voiding this invoice.', 422);
+            }
 
-        return DB::connection('tenant')->transaction(function () use ($invoice, $reason) {
             [$journalIds, $movementIds] = $this->reversePostingEffects($invoice, $reason);
 
             $invoice->status = 'void';
@@ -545,6 +558,7 @@ class SalesInvoiceService
             ->whereIn('status', ['posted', 'partially_allocated'])
             ->where('remaining_amount', '>', 0)
             ->orderBy('deposit_date')
+            ->lockForUpdate()
             ->get();
 
         foreach ($deposits as $deposit) {

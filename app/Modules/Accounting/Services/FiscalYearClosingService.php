@@ -14,6 +14,7 @@ use App\Shared\Models\FiscalYear;
 use App\Shared\Reports\Data\ProfitLossFilter;
 use App\Shared\Reports\Data\TrialBalanceFilter;
 use App\Shared\Tenant\TenantContext;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Throwable;
@@ -294,7 +295,11 @@ class FiscalYearClosingService
         $mapping = $this->retainedEarningsMapping();
 
         try {
-            DB::transaction(function () use ($fy, $userId, $notes, $retained, $mapping) {
+            DocumentLock::run($fy, function () use ($fy, $userId, $notes, $retained, $mapping): void {
+                if ($fy->status === 'closed' || (bool) $fy->is_closed) {
+                    throw ApiException::make('FISCAL_YEAR_CLOSED', 'Tahun buku ini baru saja ditutup oleh pengguna lain.', 422);
+                }
+
                 DB::connection('tenant')->transaction(function () use ($fy, $userId, $notes, $retained, $mapping) {
                     FiscalYearClosing::query()->create([
                         'fiscal_year_id' => (int) $fy->id,
@@ -372,7 +377,11 @@ class FiscalYearClosingService
 
         $userId = auth()->id();
 
-        DB::transaction(function () use ($fy, $userId) {
+        DocumentLock::run($fy, function () use ($fy, $userId): void {
+            if ($fy->status !== 'closed' && ! (bool) $fy->is_closed) {
+                throw ApiException::make('FISCAL_YEAR_NOT_CLOSED', 'Tahun buku ini baru saja dibuka kembali oleh pengguna lain.', 422);
+            }
+
             $fy->forceFill([
                 'status' => 'open',
                 'is_closed' => false,

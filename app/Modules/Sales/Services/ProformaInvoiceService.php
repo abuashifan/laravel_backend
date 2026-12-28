@@ -13,6 +13,7 @@ use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\TransactionDependents;
 use App\Shared\TransactionLifecycle\TransactionModule;
 use App\Shared\TransactionLifecycle\TransactionPolicyService;
@@ -81,11 +82,11 @@ class ProformaInvoiceService
 
     public function update(ProformaInvoice $proforma, array $data): ProformaInvoice
     {
-        if ($proforma->status !== 'draft') {
-            throw ApiException::make('PROFORMA_NOT_EDITABLE', 'Proforma status is not editable.', 422);
-        }
+        return DocumentLock::run($proforma, function () use ($proforma, $data): ProformaInvoice {
+            if ($proforma->status !== 'draft') {
+                throw ApiException::make('PROFORMA_NOT_EDITABLE', 'Proforma status is not editable.', 422);
+            }
 
-        return DB::connection('tenant')->transaction(function () use ($proforma, $data) {
             $lines = $this->normalizeLines((array) ($data['lines'] ?? $proforma->lines()->get()->toArray()));
             $totals = $this->calculationService->calculateDocument($lines, array_merge($proforma->toArray(), $data));
             $headerTotals = $totals;
@@ -100,35 +101,45 @@ class ProformaInvoiceService
 
     public function createFromQuotation(SalesQuotation $quotation, array $overrides = []): ProformaInvoice
     {
-        $this->guardConvertibleSource($quotation->status, 'sales quotation');
-        $quotation->loadMissing('lines');
+        return DocumentLock::run($quotation, function () use ($quotation, $overrides): ProformaInvoice {
+            $this->guardConvertibleSource($quotation->status, 'sales quotation');
+            $quotation->loadMissing('lines');
 
-        return $this->create(array_merge(['proforma_date' => now()->toDateString(), 'valid_until' => $quotation->valid_until?->toDateString(), 'customer_id' => $quotation->customer_id, 'customer_address' => $quotation->customer_address, 'sales_quotation_id' => $quotation->id, 'salesperson_id' => $quotation->salesperson_id, 'currency_code' => $quotation->currency_code, 'exchange_rate' => $quotation->exchange_rate, 'is_taxable' => $quotation->is_taxable, 'tax_included' => $quotation->tax_included, 'header_discount_type' => $quotation->header_discount_type, 'header_discount_value' => $quotation->header_discount_value, 'source_type' => 'sales_quotation', 'source_id' => $quotation->id, 'source_number' => $quotation->quotation_number, 'source_revision' => $quotation->revision_no, 'lines' => $quotation->lines->map(fn ($line) => array_merge($line->only(['product_id', 'product_code', 'description', 'quantity', 'unit_id', 'unit_price', 'discount_type', 'discount_value', 'tax_id', 'tax_rate', 'warehouse_id', 'department_id', 'project_id', 'sort_order', 'metadata']), ['source_line_type' => 'sales_quotation_line', 'source_line_id' => $line->id]))->toArray()], $overrides));
+            return $this->create(array_merge(['proforma_date' => now()->toDateString(), 'valid_until' => $quotation->valid_until?->toDateString(), 'customer_id' => $quotation->customer_id, 'customer_address' => $quotation->customer_address, 'sales_quotation_id' => $quotation->id, 'salesperson_id' => $quotation->salesperson_id, 'currency_code' => $quotation->currency_code, 'exchange_rate' => $quotation->exchange_rate, 'is_taxable' => $quotation->is_taxable, 'tax_included' => $quotation->tax_included, 'header_discount_type' => $quotation->header_discount_type, 'header_discount_value' => $quotation->header_discount_value, 'source_type' => 'sales_quotation', 'source_id' => $quotation->id, 'source_number' => $quotation->quotation_number, 'source_revision' => $quotation->revision_no, 'lines' => $quotation->lines->map(fn ($line) => array_merge($line->only(['product_id', 'product_code', 'description', 'quantity', 'unit_id', 'unit_price', 'discount_type', 'discount_value', 'tax_id', 'tax_rate', 'warehouse_id', 'department_id', 'project_id', 'sort_order', 'metadata']), ['source_line_type' => 'sales_quotation_line', 'source_line_id' => $line->id]))->toArray()], $overrides));
+        });
     }
 
     public function createFromSalesOrder(SalesOrder $salesOrder, array $overrides = []): ProformaInvoice
     {
-        $this->guardConvertibleSource($salesOrder->status, 'sales order');
-        $salesOrder->loadMissing('lines');
+        return DocumentLock::run($salesOrder, function () use ($salesOrder, $overrides): ProformaInvoice {
+            $this->guardConvertibleSource($salesOrder->status, 'sales order');
+            $salesOrder->loadMissing('lines');
 
-        return $this->create(array_merge(['proforma_date' => now()->toDateString(), 'customer_id' => $salesOrder->customer_id, 'customer_address' => $salesOrder->customer_address, 'sales_order_id' => $salesOrder->id, 'salesperson_id' => $salesOrder->salesperson_id, 'currency_code' => $salesOrder->currency_code, 'exchange_rate' => $salesOrder->exchange_rate, 'is_taxable' => $salesOrder->is_taxable, 'tax_included' => $salesOrder->tax_included, 'header_discount_type' => $salesOrder->header_discount_type, 'header_discount_value' => $salesOrder->header_discount_value, 'source_type' => 'sales_order', 'source_id' => $salesOrder->id, 'source_number' => $salesOrder->order_number, 'source_revision' => $salesOrder->revision_no, 'lines' => $salesOrder->lines->map(fn ($line) => array_merge($line->only(['product_id', 'product_code', 'description', 'quantity', 'unit_id', 'unit_price', 'discount_type', 'discount_value', 'tax_id', 'tax_rate', 'warehouse_id', 'department_id', 'project_id', 'sort_order', 'metadata']), ['source_line_type' => 'sales_order_line', 'source_line_id' => $line->id]))->toArray()], $overrides));
+            return $this->create(array_merge(['proforma_date' => now()->toDateString(), 'customer_id' => $salesOrder->customer_id, 'customer_address' => $salesOrder->customer_address, 'sales_order_id' => $salesOrder->id, 'salesperson_id' => $salesOrder->salesperson_id, 'currency_code' => $salesOrder->currency_code, 'exchange_rate' => $salesOrder->exchange_rate, 'is_taxable' => $salesOrder->is_taxable, 'tax_included' => $salesOrder->tax_included, 'header_discount_type' => $salesOrder->header_discount_type, 'header_discount_value' => $salesOrder->header_discount_value, 'source_type' => 'sales_order', 'source_id' => $salesOrder->id, 'source_number' => $salesOrder->order_number, 'source_revision' => $salesOrder->revision_no, 'lines' => $salesOrder->lines->map(fn ($line) => array_merge($line->only(['product_id', 'product_code', 'description', 'quantity', 'unit_id', 'unit_price', 'discount_type', 'discount_value', 'tax_id', 'tax_rate', 'warehouse_id', 'department_id', 'project_id', 'sort_order', 'metadata']), ['source_line_type' => 'sales_order_line', 'source_line_id' => $line->id]))->toArray()], $overrides));
+        });
     }
 
     public function issue(ProformaInvoice $proforma): ProformaInvoice
     {
-        return $this->transition($proforma, 'issued', 'issued_by', 'issued_at', ['draft']);
+        return DocumentLock::run($proforma, function () use ($proforma): ProformaInvoice {
+            return $this->transition($proforma, 'issued', 'issued_by', 'issued_at', ['draft']);
+        });
     }
 
     public function accept(ProformaInvoice $proforma): ProformaInvoice
     {
-        return $this->transition($proforma, 'accepted', 'accepted_by', 'accepted_at', ['issued']);
+        return DocumentLock::run($proforma, function () use ($proforma): ProformaInvoice {
+            return $this->transition($proforma, 'accepted', 'accepted_by', 'accepted_at', ['issued']);
+        });
     }
 
     public function cancel(ProformaInvoice $proforma, ?string $reason = null): ProformaInvoice
     {
-        $proforma->cancel_reason = $reason;
+        return DocumentLock::run($proforma, function () use ($proforma, $reason): ProformaInvoice {
+            $proforma->cancel_reason = $reason;
 
-        return $this->transition($proforma, 'cancelled', 'cancelled_by', 'cancelled_at', ['draft', 'issued']);
+            return $this->transition($proforma, 'cancelled', 'cancelled_by', 'cancelled_at', ['draft', 'issued']);
+        });
     }
 
     public function markConverted(ProformaInvoice $proforma): ProformaInvoice
@@ -164,18 +175,18 @@ class ProformaInvoiceService
      */
     public function delete(ProformaInvoice $document, ?string $reason = null): void
     {
-        $this->changePolicy()->assertDocumentChange(
-            TransactionPolicyService::CHANGE_DELETE,
-            TransactionModule::SALES,
-            (string) $document->status,
-            $this->dependents($document),
-            null,
-            self::DELETABLE_IN_LOCK,
-        );
+        DocumentLock::run($document, function () use ($document, $reason): void {
+            $this->changePolicy()->assertDocumentChange(
+                TransactionPolicyService::CHANGE_DELETE,
+                TransactionModule::SALES,
+                (string) $document->status,
+                $this->dependents($document),
+                null,
+                self::DELETABLE_IN_LOCK,
+            );
 
-        $reason = trim((string) $reason);
+            $reason = trim((string) $reason);
 
-        DB::connection('tenant')->transaction(function () use ($document, $reason): void {
             $this->auditSales($this->auditLogService, 'proforma_invoice.deleted', 'sales', $document, 'proforma_number', ['reason' => $reason, 'permanent' => true]);
             $document->lines()->delete();
             $document->delete();

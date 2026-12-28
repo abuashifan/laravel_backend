@@ -9,6 +9,7 @@ use App\Shared\Audit\AuditEvent;
 use App\Shared\Audit\AuditLogService;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -39,45 +40,47 @@ class BudgetRevisionService
 
     public function revise(BudgetSubmission $submission, string $revisionReason): BudgetSubmission
     {
-        if ($submission->status !== 'approved') {
-            throw ApiException::make(
-                ApiErrorCode::BUDGET_ALREADY_APPROVED,
-                'Hanya anggaran yang sudah disetujui yang bisa direvisi. Anggaran berstatus draft cukup diedit langsung.',
-                422,
-            );
-        }
+        return DocumentLock::run($submission, function () use ($submission, $revisionReason): BudgetSubmission {
+            if ($submission->status !== 'approved') {
+                throw ApiException::make(
+                    ApiErrorCode::BUDGET_ALREADY_APPROVED,
+                    'Hanya anggaran yang sudah disetujui yang bisa direvisi. Anggaran berstatus draft cukup diedit langsung.',
+                    422,
+                );
+            }
 
-        return DB::transaction(function () use ($submission, $revisionReason) {
-            // Kunci seluruh grup versi supaya dua revisi bersamaan tidak
-            // menghasilkan dua `is_active = true`.
-            $this->lockVersionGroup($submission);
+            return DB::connection('tenant')->transaction(function () use ($submission, $revisionReason) {
+                // Kunci seluruh grup versi supaya dua revisi bersamaan tidak
+                // menghasilkan dua `is_active = true`.
+                $this->lockVersionGroup($submission);
 
-            $new = BudgetSubmission::query()->create([
-                'company_id' => $submission->company_id,
-                'budget_period_id' => $submission->budget_period_id,
-                'parent_submission_id' => $submission->id,
-                'department_id' => $submission->department_id,
-                'status' => 'draft',
-                'revision_number' => 1,
-                'version_no' => $submission->version_no + 1,
-                'is_active' => false,
-                'revision_reason' => $revisionReason,
-                'notes' => $submission->notes,
-                'created_by' => auth()->id(),
-            ]);
+                $new = BudgetSubmission::query()->create([
+                    'company_id' => $submission->company_id,
+                    'budget_period_id' => $submission->budget_period_id,
+                    'parent_submission_id' => $submission->id,
+                    'department_id' => $submission->department_id,
+                    'status' => 'draft',
+                    'revision_number' => 1,
+                    'version_no' => $submission->version_no + 1,
+                    'is_active' => false,
+                    'revision_reason' => $revisionReason,
+                    'notes' => $submission->notes,
+                    'created_by' => auth()->id(),
+                ]);
 
-            $this->copyLines($submission, $new);
+                $this->copyLines($submission, $new);
 
-            $submission->update(['status' => 'superseded', 'is_active' => false]);
+                $submission->update(['status' => 'superseded', 'is_active' => false]);
 
-            $this->audit(AuditEvent::BUDGET_SUBMISSION_REVISED, $new, [
-                'version_no' => $new->version_no,
-                'parent_submission_id' => $submission->id,
-                'revision_reason' => $revisionReason,
-                'total_amount' => (string) $new->lines()->sum('amount'),
-            ]);
+                $this->audit(AuditEvent::BUDGET_SUBMISSION_REVISED, $new, [
+                    'version_no' => $new->version_no,
+                    'parent_submission_id' => $submission->id,
+                    'revision_reason' => $revisionReason,
+                    'total_amount' => (string) $new->lines()->sum('amount'),
+                ]);
 
-            return $new->load('lines.account', 'lines.department', 'lines.project');
+                return $new->load('lines.account', 'lines.department', 'lines.project');
+            });
         });
     }
 

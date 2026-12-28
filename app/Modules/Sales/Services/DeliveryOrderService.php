@@ -18,6 +18,7 @@ use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\TracksDocumentHistory;
 use App\Shared\TransactionLifecycle\TransactionDateGuardService;
 use App\Shared\TransactionLifecycle\TransactionDependents;
@@ -105,7 +106,7 @@ class DeliveryOrderService
 
     private function updateDraft(DeliveryOrder $deliveryOrder, array $data): DeliveryOrder
     {
-        $this->validateRemainingQuantities((array) ($data['lines'] ?? []), $deliveryOrder);
+        $this->validateRemainingQuantities((array) ($data['lines'] ?? []));
 
         return DB::connection('tenant')->transaction(function () use ($deliveryOrder, $data) {
             $deliveryOrder->fill(array_merge($this->guardedForHeader($data), ['updated_by' => auth()->id(), 'revision_no' => (int) $deliveryOrder->revision_no + 1]))->save();
@@ -120,32 +121,34 @@ class DeliveryOrderService
 
     public function createFromSalesOrder(SalesOrder $salesOrder, array $overrides = []): DeliveryOrder
     {
-        $this->guardConvertibleSource($salesOrder->status, 'sales order');
-        $salesOrder->loadMissing('lines');
-        $requestedLines = (array) ($overrides['lines'] ?? []);
-        $requested = collect($requestedLines)->keyBy(fn (array $line) => (string) ($line['sales_order_line_id'] ?? $line['source_line_id'] ?? ''));
-        $lines = $salesOrder->lines->map(function ($line) use ($requested, $requestedLines): ?array {
-            $remaining = max(0, (float) $line->quantity - (float) $line->delivered_quantity);
-            if ($remaining <= 0 || ($requestedLines !== [] && ! $requested->has((string) $line->id))) {
-                return null;
-            }
-            $quantity = $requestedLines === [] ? $remaining : (float) ($requested->get((string) $line->id)['quantity'] ?? 0);
-            if ($quantity <= 0 || $quantity > $remaining) {
-                throw ApiException::make('DELIVERY_QUANTITY_EXCEEDS_REMAINING', 'Delivery quantity exceeds remaining sales order quantity.', 422);
+        return DocumentLock::run($salesOrder, function () use ($salesOrder, $overrides): DeliveryOrder {
+            $this->guardConvertibleSource($salesOrder->status, 'sales order');
+            $salesOrder->loadMissing('lines');
+            $requestedLines = (array) ($overrides['lines'] ?? []);
+            $requested = collect($requestedLines)->keyBy(fn (array $line) => (string) ($line['sales_order_line_id'] ?? $line['source_line_id'] ?? ''));
+            $lines = $salesOrder->lines->map(function ($line) use ($requested, $requestedLines): ?array {
+                $remaining = max(0, (float) $line->quantity - (float) $line->delivered_quantity);
+                if ($remaining <= 0 || ($requestedLines !== [] && ! $requested->has((string) $line->id))) {
+                    return null;
+                }
+                $quantity = $requestedLines === [] ? $remaining : (float) ($requested->get((string) $line->id)['quantity'] ?? 0);
+                if ($quantity <= 0 || $quantity > $remaining) {
+                    throw ApiException::make('DELIVERY_QUANTITY_EXCEEDS_REMAINING', 'Delivery quantity exceeds remaining sales order quantity.', 422);
+                }
+
+                return ['sales_order_line_id' => $line->id, 'product_id' => $line->product_id, 'product_code' => $line->product_code, 'description' => $line->description, 'quantity' => $quantity, 'unit_id' => $line->unit_id, 'warehouse_id' => $line->warehouse_id, 'department_id' => $line->department_id, 'project_id' => $line->project_id, 'source_line_type' => 'sales_order_line', 'source_line_id' => $line->id, 'sort_order' => $line->sort_order];
+            })->filter()->values()->toArray();
+            if ($lines === []) {
+                throw ApiException::make('SALES_ORDER_ALREADY_DELIVERED', 'Sales order has no remaining quantity to deliver.', 422);
             }
 
-            return ['sales_order_line_id' => $line->id, 'product_id' => $line->product_id, 'product_code' => $line->product_code, 'description' => $line->description, 'quantity' => $quantity, 'unit_id' => $line->unit_id, 'warehouse_id' => $line->warehouse_id, 'department_id' => $line->department_id, 'project_id' => $line->project_id, 'source_line_type' => 'sales_order_line', 'source_line_id' => $line->id, 'sort_order' => $line->sort_order];
-        })->filter()->values()->toArray();
-        if ($lines === []) {
-            throw ApiException::make('SALES_ORDER_ALREADY_DELIVERED', 'Sales order has no remaining quantity to deliver.', 422);
-        }
-
-        return $this->create(array_merge([
-            'delivery_date' => now()->toDateString(), 'customer_id' => $salesOrder->customer_id, 'sales_order_id' => $salesOrder->id,
-            'sales_order_number' => $salesOrder->order_number, 'shipping_address' => $salesOrder->shipping_address,
-            'source_type' => 'sales_order', 'source_id' => $salesOrder->id, 'source_number' => $salesOrder->order_number, 'source_revision' => $salesOrder->revision_no,
-            'lines' => $lines,
-        ], $overrides, ['lines' => $lines]));
+            return $this->create(array_merge([
+                'delivery_date' => now()->toDateString(), 'customer_id' => $salesOrder->customer_id, 'sales_order_id' => $salesOrder->id,
+                'sales_order_number' => $salesOrder->order_number, 'shipping_address' => $salesOrder->shipping_address,
+                'source_type' => 'sales_order', 'source_id' => $salesOrder->id, 'source_number' => $salesOrder->order_number, 'source_revision' => $salesOrder->revision_no,
+                'lines' => $lines,
+            ], $overrides, ['lines' => $lines]));
+        });
     }
 
     /**
@@ -156,7 +159,9 @@ class DeliveryOrderService
      */
     public function update(DeliveryOrder $deliveryOrder, array $data): DeliveryOrder
     {
-        return $this->withDocumentHistory($deliveryOrder, fn (): DeliveryOrder => $this->applyUpdate($deliveryOrder, $data));
+        return DocumentLock::run($deliveryOrder, function () use ($deliveryOrder, $data): DeliveryOrder {
+            return $this->withDocumentHistory($deliveryOrder, fn (): DeliveryOrder => $this->applyUpdate($deliveryOrder, $data));
+        });
     }
 
     private function applyUpdate(DeliveryOrder $deliveryOrder, array $data): DeliveryOrder
@@ -197,18 +202,18 @@ class DeliveryOrderService
      */
     public function delete(DeliveryOrder $deliveryOrder, ?string $reason = null): void
     {
-        $this->changePolicy()->assertDocumentChange(
-            TransactionPolicyService::CHANGE_DELETE,
-            TransactionModule::SALES,
-            (string) $deliveryOrder->status,
-            $this->dependents($deliveryOrder),
-            $deliveryOrder->delivery_date?->toDateString(),
-            ['draft', 'ready', 'cancelled'],
-        );
+        DocumentLock::run($deliveryOrder, function () use ($deliveryOrder, $reason): void {
+            $this->changePolicy()->assertDocumentChange(
+                TransactionPolicyService::CHANGE_DELETE,
+                TransactionModule::SALES,
+                (string) $deliveryOrder->status,
+                $this->dependents($deliveryOrder),
+                $deliveryOrder->delivery_date?->toDateString(),
+                ['draft', 'ready', 'cancelled'],
+            );
 
-        $reason = trim((string) $reason);
+            $reason = trim((string) $reason);
 
-        DB::connection('tenant')->transaction(function () use ($deliveryOrder, $reason): void {
             if ($deliveryOrder->status !== 'delivered') {
                 $this->auditSales($this->auditLogService, 'delivery_order.deleted', 'sales', $deliveryOrder, 'delivery_number', ['reason' => $reason, 'permanent' => true]);
                 $deliveryOrder->lines()->delete();
@@ -274,30 +279,34 @@ class DeliveryOrderService
 
     public function markReady(DeliveryOrder $deliveryOrder): DeliveryOrder
     {
-        return $this->transition($deliveryOrder, 'ready', 'ready_by', 'ready_at', ['draft']);
+        return DocumentLock::run($deliveryOrder, function () use ($deliveryOrder): DeliveryOrder {
+            return $this->transition($deliveryOrder, 'ready', 'ready_by', 'ready_at', ['draft']);
+        });
     }
 
     public function ship(DeliveryOrder $deliveryOrder): DeliveryOrder
     {
-        return $this->transition($deliveryOrder, 'shipped', 'shipped_by', 'shipped_at', ['draft', 'ready']);
+        return DocumentLock::run($deliveryOrder, function () use ($deliveryOrder): DeliveryOrder {
+            return $this->transition($deliveryOrder, 'shipped', 'shipped_by', 'shipped_at', ['draft', 'ready']);
+        });
     }
 
     public function deliver(DeliveryOrder $deliveryOrder): DeliveryOrder
     {
-        if ($deliveryOrder->status === 'delivered') {
-            throw ApiException::make('DOCUMENT_ALREADY_POSTED', 'Document has already been posted.', 422);
-        }
-        if (! in_array($deliveryOrder->status, ['draft', 'ready', 'shipped'], true)) {
-            throw ApiException::make('INVALID_DELIVERY_ORDER_STATUS', 'Delivery order cannot be delivered from current status.', 422);
-        }
+        return DocumentLock::run($deliveryOrder, function () use ($deliveryOrder): DeliveryOrder {
+            if ($deliveryOrder->status === 'delivered') {
+                throw ApiException::make('DOCUMENT_ALREADY_POSTED', 'Document has already been posted.', 422);
+            }
+            if (! in_array($deliveryOrder->status, ['draft', 'ready', 'shipped'], true)) {
+                throw ApiException::make('INVALID_DELIVERY_ORDER_STATUS', 'Delivery order cannot be delivered from current status.', 422);
+            }
 
-        return DB::connection('tenant')->transaction(function () use ($deliveryOrder) {
-            $this->validateRemainingQuantities($deliveryOrder->lines()->get()->toArray(), $deliveryOrder);
+            $this->validateRemainingQuantities($deliveryOrder->lines()->get()->toArray());
             $deliveryOrder->load('lines', 'salesOrder');
             $this->validateStockWarehousesForSalesLines($deliveryOrder->lines->toArray());
             foreach ($deliveryOrder->lines as $line) {
                 if ($line->sales_order_line_id) {
-                    $orderLine = SalesOrderLine::query()->findOrFail($line->sales_order_line_id);
+                    $orderLine = SalesOrderLine::query()->lockForUpdate()->findOrFail($line->sales_order_line_id);
                     $orderLine->delivered_quantity = (float) $orderLine->delivered_quantity + (float) $line->quantity;
                     $orderLine->save();
                 }
@@ -316,27 +325,29 @@ class DeliveryOrderService
 
     public function cancel(DeliveryOrder $deliveryOrder, ?string $reason = null): DeliveryOrder
     {
-        $deliveryOrder->cancel_reason = $reason;
+        return DocumentLock::run($deliveryOrder, function () use ($deliveryOrder, $reason): DeliveryOrder {
+            $deliveryOrder->cancel_reason = $reason;
 
-        return $this->transition($deliveryOrder, 'cancelled', 'cancelled_by', 'cancelled_at', ['draft', 'ready', 'shipped']);
+            return $this->transition($deliveryOrder, 'cancelled', 'cancelled_by', 'cancelled_at', ['draft', 'ready', 'shipped']);
+        });
     }
 
     public function void(DeliveryOrder $deliveryOrder, ?string $reason = null): DeliveryOrder
     {
-        if (! in_array($deliveryOrder->status, ['draft', 'ready', 'shipped', 'delivered'], true)) {
-            throw ApiException::make('INVALID_DELIVERY_ORDER_STATUS', 'Invalid delivery order status transition.', 422);
-        }
-        $reason = $this->voidEffectService->requireReason($reason);
-        $check = $this->dateGuardService->check((string) $deliveryOrder->delivery_date, 'void', 'sales');
-        if ($check->denied()) {
-            $arr = $check->toArray();
-            throw ApiException::make((string) $arr['code'], (string) $arr['message'], 422, (array) $arr['reasons'], (array) $arr['meta']);
-        }
-        if (SalesInvoice::query()->where('delivery_order_id', $deliveryOrder->id)->where('status', '!=', 'void')->exists()) {
-            throw ApiException::make('DELIVERY_ORDER_HAS_INVOICE', 'Void linked sales invoices before voiding this delivery order.', 422);
-        }
+        return DocumentLock::run($deliveryOrder, function () use ($deliveryOrder, $reason): DeliveryOrder {
+            if (! in_array($deliveryOrder->status, ['draft', 'ready', 'shipped', 'delivered'], true)) {
+                throw ApiException::make('INVALID_DELIVERY_ORDER_STATUS', 'Invalid delivery order status transition.', 422);
+            }
+            $reason = $this->voidEffectService->requireReason($reason);
+            $check = $this->dateGuardService->check((string) $deliveryOrder->delivery_date, 'void', 'sales');
+            if ($check->denied()) {
+                $arr = $check->toArray();
+                throw ApiException::make((string) $arr['code'], (string) $arr['message'], 422, (array) $arr['reasons'], (array) $arr['meta']);
+            }
+            if (SalesInvoice::query()->where('delivery_order_id', $deliveryOrder->id)->where('status', '!=', 'void')->exists()) {
+                throw ApiException::make('DELIVERY_ORDER_HAS_INVOICE', 'Void linked sales invoices before voiding this delivery order.', 422);
+            }
 
-        return DB::connection('tenant')->transaction(function () use ($deliveryOrder, $reason) {
             $movementIds = $this->reverseDeliveryEffects($deliveryOrder, $reason);
             $deliveryOrder->status = 'void';
             $deliveryOrder->voided_by = auth()->id();
@@ -368,14 +379,17 @@ class DeliveryOrderService
         }, $lines, array_keys($lines)));
     }
 
-    private function validateRemainingQuantities(array $lines, ?DeliveryOrder $current = null): void
+    /**
+     * `delivered_quantity` baru bertambah saat pengiriman diposting, jadi jumlah dokumen
+     * ini sendiri belum terhitung di sana dan tidak boleh ditambahkan lagi ke sisanya.
+     */
+    private function validateRemainingQuantities(array $lines): void
     {
         foreach ($lines as $line) {
             if (empty($line['sales_order_line_id'])) {
                 continue;
-            } $orderLine = SalesOrderLine::query()->findOrFail((int) $line['sales_order_line_id']);
-            $currentQuantity = $current ? (float) $current->lines()->where('sales_order_line_id', $orderLine->id)->sum('quantity') : 0.0;
-            if ((float) $line['quantity'] > (float) $orderLine->quantity - (float) $orderLine->delivered_quantity + $currentQuantity) {
+            } $orderLine = SalesOrderLine::query()->lockForUpdate()->findOrFail((int) $line['sales_order_line_id']);
+            if ((float) $line['quantity'] > (float) $orderLine->quantity - (float) $orderLine->delivered_quantity) {
                 throw ApiException::make('DELIVERY_QUANTITY_EXCEEDS_REMAINING', 'Delivery quantity exceeds remaining sales order quantity.', 422);
             }
         }

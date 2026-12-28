@@ -11,6 +11,7 @@ use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\TransactionDependents;
 use App\Shared\TransactionLifecycle\TransactionModule;
 use App\Shared\TransactionLifecycle\TransactionPolicyService;
@@ -123,11 +124,11 @@ class PurchaseRequestService
 
     public function update(PurchaseRequest $request, array $data): PurchaseRequest
     {
-        if (! $this->isEditable($request)) {
-            throw ApiException::make('PURCHASE_REQUEST_NOT_EDITABLE', 'Purchase request status is not editable.', 422);
-        }
+        return DocumentLock::run($request, function () use ($request, $data): PurchaseRequest {
+            if (! $this->isEditable($request)) {
+                throw ApiException::make('PURCHASE_REQUEST_NOT_EDITABLE', 'Purchase request status is not editable.', 422);
+            }
 
-        return DB::connection('tenant')->transaction(function () use ($request, $data) {
             $existingLines = $request->lines()->get()->map(fn ($line): array => [
                 'product_id' => $line->product_id,
                 'product_code' => $line->product_code,
@@ -162,26 +163,34 @@ class PurchaseRequestService
 
     public function submit(PurchaseRequest $request): PurchaseRequest
     {
-        return $this->transition($request, 'submitted', 'submitted_by', 'submitted_at', ['draft']);
+        return DocumentLock::run($request, function () use ($request): PurchaseRequest {
+            return $this->transition($request, 'submitted', 'submitted_by', 'submitted_at', ['draft']);
+        });
     }
 
     public function approve(PurchaseRequest $request): PurchaseRequest
     {
-        return $this->transition($request, 'approved', 'approved_by', 'approved_at', ['submitted']);
+        return DocumentLock::run($request, function () use ($request): PurchaseRequest {
+            return $this->transition($request, 'approved', 'approved_by', 'approved_at', ['submitted']);
+        });
     }
 
     public function reject(PurchaseRequest $request, ?string $reason = null): PurchaseRequest
     {
-        $request->reject_reason = $reason;
+        return DocumentLock::run($request, function () use ($request, $reason): PurchaseRequest {
+            $request->reject_reason = $reason;
 
-        return $this->transition($request, 'rejected', 'rejected_by', 'rejected_at', ['submitted']);
+            return $this->transition($request, 'rejected', 'rejected_by', 'rejected_at', ['submitted']);
+        });
     }
 
     public function cancel(PurchaseRequest $request, ?string $reason = null): PurchaseRequest
     {
-        $request->cancel_reason = $reason;
+        return DocumentLock::run($request, function () use ($request, $reason): PurchaseRequest {
+            $request->cancel_reason = $reason;
 
-        return $this->transition($request, 'cancelled', 'cancelled_by', 'cancelled_at', ['draft', 'submitted', 'approved']);
+            return $this->transition($request, 'cancelled', 'cancelled_by', 'cancelled_at', ['draft', 'submitted', 'approved']);
+        });
     }
 
     public function markConverted(PurchaseRequest $request): PurchaseRequest
@@ -223,18 +232,18 @@ class PurchaseRequestService
      */
     public function delete(PurchaseRequest $document, ?string $reason = null): void
     {
-        $this->changePolicy()->assertDocumentChange(
-            TransactionPolicyService::CHANGE_DELETE,
-            TransactionModule::PURCHASE,
-            (string) $document->status,
-            $this->dependents($document),
-            null,
-            self::DELETABLE_IN_LOCK,
-        );
+        DocumentLock::run($document, function () use ($document, $reason): void {
+            $this->changePolicy()->assertDocumentChange(
+                TransactionPolicyService::CHANGE_DELETE,
+                TransactionModule::PURCHASE,
+                (string) $document->status,
+                $this->dependents($document),
+                null,
+                self::DELETABLE_IN_LOCK,
+            );
 
-        $reason = trim((string) $reason);
+            $reason = trim((string) $reason);
 
-        DB::connection('tenant')->transaction(function () use ($document, $reason): void {
             $this->auditPurchase($this->auditLogService, 'purchase_request.deleted', $document, 'request_number', ['reason' => $reason, 'permanent' => true]);
             $document->lines()->delete();
             $document->delete();

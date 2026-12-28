@@ -43,6 +43,22 @@ class SalesReceiptTest extends SalesTestCase
         $this->patchJson('/api/sales/receipts/'.$over['id'].'/post', [], $ctx['headers'])->assertStatus(422);
     }
 
+    public function test_invoice_paid_through_receipt_lines_cannot_be_voided(): void
+    {
+        $ctx = $this->setUpTenant();
+        $cash = $this->seedMappings();
+        $invoice = $this->postedInvoice($ctx);
+        $receipt = $this->postJson('/api/sales/receipts', [
+            'receipt_date' => '2026-05-20', 'customer_id' => $invoice['customer_id'], 'cash_bank_account_id' => $cash,
+            'amount' => 100, 'lines' => [['sales_invoice_id' => $invoice['id'], 'amount' => 100]],
+        ], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/sales/receipts/'.$receipt['id'].'/post', [], $ctx['headers'])->assertStatus(200);
+
+        $this->patchJson('/api/sales/invoices/'.$invoice['id'].'/void', ['reason' => 'Salah input'], $ctx['headers'])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 'SALES_INVOICE_HAS_RECEIPT');
+    }
+
     public function test_receipt_customer_context_and_apply_deposit_before_receipt(): void
     {
         $ctx = $this->setUpTenant();

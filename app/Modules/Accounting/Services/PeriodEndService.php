@@ -18,6 +18,7 @@ use App\Shared\Models\Company;
 use App\Shared\Models\FiscalYear;
 use App\Shared\Permission\PermissionService;
 use App\Shared\Tenant\TenantContext;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\TransactionVoidEffectService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -115,7 +116,13 @@ class PeriodEndService
         $run = null;
 
         try {
-            $run = DB::connection('tenant')->transaction(function () use ($period, $parts, $company, $accountingPeriod, $checklist, &$run) {
+            // Periode dikunci dulu: dua orang yang menutup bulan yang sama tidak boleh membuat dua proses.
+            $run = DocumentLock::run($accountingPeriod, fn (): PeriodEndRun => DB::connection('tenant')->transaction(function () use ($period, $parts, $company, $accountingPeriod, $checklist, &$run) {
+                $completed = PeriodEndRun::query()->with('routines')->where('period', $period)->where('status', 'completed')->latest('id')->first();
+                if ($completed) {
+                    return $completed;
+                }
+
                 $run = PeriodEndRun::query()
                     ->where('period', $period)
                     ->whereIn('status', ['draft', 'failed', 'reopened'])
@@ -161,7 +168,7 @@ class PeriodEndService
                 $this->closeAccountingPeriod($accountingPeriod, $run);
 
                 return $run->refresh()->load('routines');
-            });
+            }));
 
             $this->audit('period_end.run_completed', 'Period-end run completed.', [
                 'period' => $period,
@@ -216,8 +223,11 @@ class PeriodEndService
             throw ApiException::make('PERIOD_END_RUN_NOT_COMPLETED', 'Completed period-end run was not found.', 422);
         }
 
-        $reopened = DB::connection('tenant')->transaction(function () use ($run, $period, $reason, $accountingPeriod) {
+        $reopened = DocumentLock::run($accountingPeriod, fn (): PeriodEndRun => DB::connection('tenant')->transaction(function () use ($run, $period, $reason, $accountingPeriod) {
             $run = PeriodEndRun::query()->with('routines')->lockForUpdate()->findOrFail($run->id);
+            if ($run->status !== 'completed') {
+                throw ApiException::make('PERIOD_END_RUN_NOT_COMPLETED', 'Completed period-end run was not found.', 422);
+            }
 
             foreach ($run->routines as $routine) {
                 if ($routine->routine_key !== self::ROUTINE_FIXED_ASSET_DEPRECIATION) {
@@ -237,7 +247,7 @@ class PeriodEndService
             $this->openAccountingPeriod($accountingPeriod, $run, $reason);
 
             return $run->refresh()->load('routines');
-        });
+        }));
 
         $this->audit('period_end.reopen_completed', 'Period-end reopened.', [
             'period' => $period,

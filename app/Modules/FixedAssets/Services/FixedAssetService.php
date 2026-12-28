@@ -18,6 +18,7 @@ use App\Shared\DocumentNumbering\DocumentNumberService;
 use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\TransactionDateGuardService;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
@@ -448,21 +449,21 @@ class FixedAssetService
 
     public function update(FixedAsset $asset, array $data): FixedAsset
     {
-        if (FixedAssetDepreciationSchedule::query()->where('fixed_asset_id', $asset->id)->where('status', 'posted')->exists()) {
-            throw ApiException::make('FIXED_ASSET_HAS_POSTED_DEPRECIATION', 'Asset with posted depreciation cannot be edited.', 422);
-        }
-        if (in_array((string) $asset->status, ['disposed', 'partially_disposed'], true)) {
-            throw ApiException::make('FIXED_ASSET_NOT_EDITABLE', 'Disposed asset cannot be edited.', 422);
-        }
-        if ($this->hasLockedFinancialChanges($asset, $data)) {
-            throw ApiException::make('FIXED_ASSET_FINANCIAL_FIELDS_LOCKED', 'Financial fields are locked after capitalization.', 422);
-        }
+        return DocumentLock::run($asset, function () use ($asset, $data): FixedAsset {
+            if (FixedAssetDepreciationSchedule::query()->where('fixed_asset_id', $asset->id)->where('status', 'posted')->exists()) {
+                throw ApiException::make('FIXED_ASSET_HAS_POSTED_DEPRECIATION', 'Asset with posted depreciation cannot be edited.', 422);
+            }
+            if (in_array((string) $asset->status, ['disposed', 'partially_disposed'], true)) {
+                throw ApiException::make('FIXED_ASSET_NOT_EDITABLE', 'Disposed asset cannot be edited.', 422);
+            }
+            if ($this->hasLockedFinancialChanges($asset, $data)) {
+                throw ApiException::make('FIXED_ASSET_FINANCIAL_FIELDS_LOCKED', 'Financial fields are locked after capitalization.', 422);
+            }
 
-        $category = isset($data['fixed_asset_category_id'])
-            ? FixedAssetCategory::query()->findOrFail((int) $data['fixed_asset_category_id'])
-            : $asset->category;
+            $category = isset($data['fixed_asset_category_id'])
+                ? FixedAssetCategory::query()->findOrFail((int) $data['fixed_asset_category_id'])
+                : $asset->category;
 
-        return DB::connection('tenant')->transaction(function () use ($asset, $data, $category) {
             $merged = array_merge($asset->toArray(), $data);
 
             // Aset yang akumulasinya dititipkan ke sistem harus tetap begitu
@@ -486,36 +487,36 @@ class FixedAssetService
 
     public function capitalize(FixedAsset $asset, array $data): FixedAsset
     {
-        // Aset saldo awal TIDAK boleh lewat sini. Harga perolehannya masuk
-        // buku besar lewat berkas saldo awal seperti akun lain; kapitalisasi
-        // normal akan memposting Dr Aset / Cr Kliring sekali lagi -- nilai
-        // asetnya dobel dan saldo kliring menggantung tanpa lawan. Aset ini
-        // aktif sendiri saat diimpor (`activateOpeningAssets()`).
-        if ((string) $asset->source_type === 'opening_import') {
-            throw ApiException::make(
-                'FIXED_ASSET_OPENING_NOT_CAPITALIZABLE',
-                'Aset saldo awal tidak dikapitalisasi manual. Nilainya masuk buku besar lewat impor saldo awal.',
-                422
-            );
-        }
+        return DocumentLock::run($asset, function () use ($asset, $data): FixedAsset {
+            // Aset saldo awal TIDAK boleh lewat sini. Harga perolehannya masuk
+            // buku besar lewat berkas saldo awal seperti akun lain; kapitalisasi
+            // normal akan memposting Dr Aset / Cr Kliring sekali lagi -- nilai
+            // asetnya dobel dan saldo kliring menggantung tanpa lawan. Aset ini
+            // aktif sendiri saat diimpor (`activateOpeningAssets()`).
+            if ((string) $asset->source_type === 'opening_import') {
+                throw ApiException::make(
+                    'FIXED_ASSET_OPENING_NOT_CAPITALIZABLE',
+                    'Aset saldo awal tidak dikapitalisasi manual. Nilainya masuk buku besar lewat impor saldo awal.',
+                    422
+                );
+            }
 
-        if (in_array((string) $asset->status, ['active', 'capitalized', 'partially_disposed', 'disposed'], true)) {
-            throw ApiException::make('FIXED_ASSET_ALREADY_CAPITALIZED', 'Asset is already capitalized or disposed.', 422);
-        }
+            if (in_array((string) $asset->status, ['active', 'capitalized', 'partially_disposed', 'disposed'], true)) {
+                throw ApiException::make('FIXED_ASSET_ALREADY_CAPITALIZED', 'Asset is already capitalized or disposed.', 422);
+            }
 
-        $company = $this->tenantContext->company();
-        if (! $company) {
-            throw ApiException::make('COMPANY_NOT_FOUND', 'Company context not resolved.', 422);
-        }
+            $company = $this->tenantContext->company();
+            if (! $company) {
+                throw ApiException::make('COMPANY_NOT_FOUND', 'Company context not resolved.', 422);
+            }
 
-        $date = (string) ($data['capitalization_date'] ?? $asset->acquisition_date?->toDateString());
-        $this->guardDate($date, 'post');
-        $amount = (float) ($data['amount'] ?? $asset->acquisition_cost);
-        if ($amount <= 0 || $amount > (float) $asset->acquisition_cost) {
-            throw ApiException::make('INVALID_CAPITALIZATION_AMOUNT', 'Capitalization amount is invalid.', 422);
-        }
+            $date = (string) ($data['capitalization_date'] ?? $asset->acquisition_date?->toDateString());
+            $this->guardDate($date, 'post');
+            $amount = (float) ($data['amount'] ?? $asset->acquisition_cost);
+            if ($amount <= 0 || $amount > (float) $asset->acquisition_cost) {
+                throw ApiException::make('INVALID_CAPITALIZATION_AMOUNT', 'Capitalization amount is invalid.', 422);
+            }
 
-        return DB::connection('tenant')->transaction(function () use ($asset, $company, $date, $amount, $data) {
             $asset->loadMissing('category');
             $sourceLine = $this->lockSourceVendorBillLine($asset, $data);
             if ($sourceLine) {
@@ -565,29 +566,29 @@ class FixedAssetService
 
     public function dispose(FixedAsset $asset, array $data): FixedAsset
     {
-        if (! in_array((string) $asset->status, ['active', 'capitalized', 'partially_disposed', 'fully_depreciated'], true)) {
-            throw ApiException::make('FIXED_ASSET_NOT_DISPOSABLE', 'Only capitalized, active, or fully depreciated assets can be disposed.', 422);
-        }
+        return DocumentLock::run($asset, function () use ($asset, $data): FixedAsset {
+            if (! in_array((string) $asset->status, ['active', 'capitalized', 'partially_disposed', 'fully_depreciated'], true)) {
+                throw ApiException::make('FIXED_ASSET_NOT_DISPOSABLE', 'Only capitalized, active, or fully depreciated assets can be disposed.', 422);
+            }
 
-        $disposedQty = (float) $data['disposed_quantity'];
-        $remainingQty = (float) $asset->remaining_quantity;
-        if ($disposedQty <= 0 || $disposedQty > $remainingQty) {
-            throw ApiException::make('INVALID_DISPOSAL_QUANTITY', 'Disposed quantity exceeds remaining quantity.', 422);
-        }
+            $disposedQty = (float) $data['disposed_quantity'];
+            $remainingQty = (float) $asset->remaining_quantity;
+            if ($disposedQty <= 0 || $disposedQty > $remainingQty) {
+                throw ApiException::make('INVALID_DISPOSAL_QUANTITY', 'Disposed quantity exceeds remaining quantity.', 422);
+            }
 
-        $period = Carbon::parse((string) $data['disposal_date'])->format('Y-m');
-        if ($asset->schedules()->where('period', $period)->where('status', 'posted')->exists()) {
-            throw ApiException::make('DISPOSAL_PERIOD_ALREADY_DEPRECIATED', 'Disposal period depreciation is already posted.', 422);
-        }
+            $period = Carbon::parse((string) $data['disposal_date'])->format('Y-m');
+            if ($asset->schedules()->where('period', $period)->where('status', 'posted')->exists()) {
+                throw ApiException::make('DISPOSAL_PERIOD_ALREADY_DEPRECIATED', 'Disposal period depreciation is already posted.', 422);
+            }
 
-        $company = $this->tenantContext->company();
-        if (! $company) {
-            throw ApiException::make('COMPANY_NOT_FOUND', 'Company context not resolved.', 422);
-        }
+            $company = $this->tenantContext->company();
+            if (! $company) {
+                throw ApiException::make('COMPANY_NOT_FOUND', 'Company context not resolved.', 422);
+            }
 
-        $this->guardDate((string) $data['disposal_date'], 'post');
+            $this->guardDate((string) $data['disposal_date'], 'post');
 
-        return DB::connection('tenant')->transaction(function () use ($asset, $data, $disposedQty, $remainingQty, $company, $period) {
             $asset->loadMissing('category');
             $ratio = $disposedQty / $remainingQty;
             $cost = round((float) $asset->acquisition_cost * $ratio, 2);

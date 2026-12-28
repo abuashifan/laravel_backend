@@ -13,6 +13,7 @@ use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\TracksDocumentHistory;
 use App\Shared\TransactionLifecycle\TransactionDateGuardService;
 use App\Shared\TransactionLifecycle\TransactionDependents;
@@ -139,7 +140,9 @@ class SalesReceiptService
      */
     public function update(SalesReceipt $receipt, array $data): SalesReceipt
     {
-        return $this->withDocumentHistory($receipt, fn (): SalesReceipt => $this->applyUpdate($receipt, $data));
+        return DocumentLock::run($receipt, function () use ($receipt, $data): SalesReceipt {
+            return $this->withDocumentHistory($receipt, fn (): SalesReceipt => $this->applyUpdate($receipt, $data));
+        });
     }
 
     private function applyUpdate(SalesReceipt $receipt, array $data): SalesReceipt
@@ -169,17 +172,17 @@ class SalesReceiptService
      */
     public function delete(SalesReceipt $receipt, ?string $reason = null): void
     {
-        $this->changePolicy()->assertDocumentChange(
-            TransactionPolicyService::CHANGE_DELETE,
-            TransactionModule::SALES,
-            (string) $receipt->status,
-            $this->dependents($receipt),
-            $receipt->receipt_date?->toDateString(),
-        );
+        DocumentLock::run($receipt, function () use ($receipt, $reason): void {
+            $this->changePolicy()->assertDocumentChange(
+                TransactionPolicyService::CHANGE_DELETE,
+                TransactionModule::SALES,
+                (string) $receipt->status,
+                $this->dependents($receipt),
+                $receipt->receipt_date?->toDateString(),
+            );
 
-        $reason = trim((string) $reason);
+            $reason = trim((string) $reason);
 
-        DB::connection('tenant')->transaction(function () use ($receipt, $reason): void {
             if ($receipt->status === 'draft') {
                 $this->auditSales($this->auditLogService, 'sales_receipt.deleted', 'sales', $receipt, 'receipt_number', ['reason' => $reason, 'permanent' => true]);
                 $receipt->lines()->delete();

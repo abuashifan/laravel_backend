@@ -16,6 +16,8 @@ use App\Modules\Sales\Models\DeliveryOrderLine;
 use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\Sales\Models\SalesOrder;
 use App\Modules\Sales\Models\SalesOrderLine;
+use App\Modules\Sales\Services\SalesInvoiceService;
+use App\Shared\Exceptions\ApiException;
 use App\Shared\Models\CompanyAccountingSetting;
 use App\Shared\Models\FiscalYear;
 use App\Shared\Tenant\TenantConnectionManager;
@@ -315,6 +317,24 @@ class SalesInvoiceTest extends SalesTestCase
 
         $this->patchJson('/api/sales/invoices/'.$invoice['id'].'/post', [], $ctx['headers'])->assertStatus(200);
         $this->patchJson('/api/sales/invoices/'.$invoice['id'].'/post', [], $ctx['headers'])->assertStatus(422);
+    }
+
+    public function test_invoice_opened_by_two_people_is_posted_once(): void
+    {
+        $ctx = $this->setUpTenant();
+        $this->seedMappings();
+        $id = $this->postJson('/api/sales/invoices', $this->invoicePayload(['is_taxable' => false]), $ctx['headers'])->assertStatus(201)->json('data.id');
+        // Keduanya membaca faktur saat masih draft.
+        $first = SalesInvoice::query()->findOrFail($id);
+        $second = SalesInvoice::query()->findOrFail($id);
+
+        app(SalesInvoiceService::class)->post($first);
+        try {
+            app(SalesInvoiceService::class)->post($second);
+            $this->fail('Posting kedua seharusnya ditolak.');
+        } catch (ApiException) {
+            $this->assertSame(1, JournalEntry::query()->where('source_type', 'sales_invoice')->where('source_id', $id)->count());
+        }
     }
 
     public function test_post_invoice_fails_with_actionable_message_when_receivable_account_is_missing(): void

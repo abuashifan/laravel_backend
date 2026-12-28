@@ -14,6 +14,7 @@ use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\TransactionDependents;
 use App\Shared\TransactionLifecycle\TransactionModule;
 use App\Shared\TransactionLifecycle\TransactionPolicyService;
@@ -163,10 +164,10 @@ class PurchaseOrderService
 
     public function update(PurchaseOrder $order, array $data): PurchaseOrder
     {
-        $this->guardEditable($order);
-        app(BusinessReferenceValidator::class)->paymentTerm(isset($data['payment_term_id']) ? (int) $data['payment_term_id'] : null);
+        return DocumentLock::run($order, function () use ($order, $data): PurchaseOrder {
+            $this->guardEditable($order);
+            app(BusinessReferenceValidator::class)->paymentTerm(isset($data['payment_term_id']) ? (int) $data['payment_term_id'] : null);
 
-        return DB::connection('tenant')->transaction(function () use ($order, $data) {
             // Dicek ulang di dalam transaksi: dokumen turunan bisa saja dibuat sejak pengecekan pertama.
             $this->guardEditable($order);
             $lines = $this->normalizePurchaseLines((array) ($data['lines'] ?? $order->lines()->get()->toArray()), fn (array $line): array => [
@@ -190,64 +191,74 @@ class PurchaseOrderService
 
     public function createFromPurchaseRequest(PurchaseRequest $request, array $overrides = []): PurchaseOrder
     {
-        if (in_array($request->status, ['converted', 'cancelled', 'rejected'], true)) {
-            throw ApiException::make('PURCHASE_REQUEST_NOT_CONVERTIBLE', 'Purchase request is not available for conversion.', 422);
-        }
-        if (empty($overrides['vendor_id'])) {
-            throw ApiException::make('VENDOR_REQUIRED', 'Vendor is required to convert purchase request.', 422);
-        }
-        $request->loadMissing('lines');
-        $order = $this->create(array_merge([
-            'order_date' => now()->toDateString(),
-            'vendor_id' => $overrides['vendor_id'],
-            'purchase_request_id' => $request->id,
-            'purchase_request_number' => $request->request_number,
-            'currency_code' => 'IDR',
-            'exchange_rate' => 1,
-            'source_type' => 'purchase_request',
-            'source_id' => $request->id,
-            'source_number' => $request->request_number,
-            'source_revision' => $request->revision_no,
-            'lines' => $request->lines->map(fn ($line) => [
-                'product_id' => $line->product_id,
-                'product_code' => $line->product_code,
-                'description' => $line->description,
-                'quantity' => $line->quantity,
-                'unit_id' => $line->unit_id,
-                'unit_price' => $line->estimated_unit_price,
-                'warehouse_id' => $line->warehouse_id,
-                'department_id' => $line->department_id,
-                'project_id' => $line->project_id,
-                'purchase_request_line_id' => $line->id,
-                'source_line_type' => 'purchase_request_line',
-                'source_line_id' => $line->id,
-            ])->toArray(),
-        ], $overrides));
-        $this->requestService->markConverted($request);
+        return DocumentLock::run($request, function () use ($request, $overrides): PurchaseOrder {
+            if (in_array($request->status, ['converted', 'cancelled', 'rejected'], true)) {
+                throw ApiException::make('PURCHASE_REQUEST_NOT_CONVERTIBLE', 'Purchase request is not available for conversion.', 422);
+            }
+            if (empty($overrides['vendor_id'])) {
+                throw ApiException::make('VENDOR_REQUIRED', 'Vendor is required to convert purchase request.', 422);
+            }
+            $request->loadMissing('lines');
+            $order = $this->create(array_merge([
+                'order_date' => now()->toDateString(),
+                'vendor_id' => $overrides['vendor_id'],
+                'purchase_request_id' => $request->id,
+                'purchase_request_number' => $request->request_number,
+                'currency_code' => 'IDR',
+                'exchange_rate' => 1,
+                'source_type' => 'purchase_request',
+                'source_id' => $request->id,
+                'source_number' => $request->request_number,
+                'source_revision' => $request->revision_no,
+                'lines' => $request->lines->map(fn ($line) => [
+                    'product_id' => $line->product_id,
+                    'product_code' => $line->product_code,
+                    'description' => $line->description,
+                    'quantity' => $line->quantity,
+                    'unit_id' => $line->unit_id,
+                    'unit_price' => $line->estimated_unit_price,
+                    'warehouse_id' => $line->warehouse_id,
+                    'department_id' => $line->department_id,
+                    'project_id' => $line->project_id,
+                    'purchase_request_line_id' => $line->id,
+                    'source_line_type' => 'purchase_request_line',
+                    'source_line_id' => $line->id,
+                ])->toArray(),
+            ], $overrides));
+            $this->requestService->markConverted($request);
 
-        return $order;
+            return $order;
+        });
     }
 
     public function approve(PurchaseOrder $order): PurchaseOrder
     {
-        return $this->transition($order, 'approved', 'approved_by', 'approved_at', ['draft']);
+        return DocumentLock::run($order, function () use ($order): PurchaseOrder {
+            return $this->transition($order, 'approved', 'approved_by', 'approved_at', ['draft']);
+        });
     }
 
     public function confirm(PurchaseOrder $order): PurchaseOrder
     {
-        return $this->transition($order, 'confirmed', 'confirmed_by', 'confirmed_at', ['draft', 'approved']);
+        return DocumentLock::run($order, function () use ($order): PurchaseOrder {
+            return $this->transition($order, 'confirmed', 'confirmed_by', 'confirmed_at', ['draft', 'approved']);
+        });
     }
 
     public function cancel(PurchaseOrder $order, ?string $reason = null): PurchaseOrder
     {
-        $order->cancel_reason = $reason;
+        return DocumentLock::run($order, function () use ($order, $reason): PurchaseOrder {
+            $order->cancel_reason = $reason;
 
-        return $this->transition($order, 'cancelled', 'cancelled_by', 'cancelled_at', ['draft', 'approved', 'confirmed']);
+            return $this->transition($order, 'cancelled', 'cancelled_by', 'cancelled_at', ['draft', 'approved', 'confirmed']);
+        });
     }
 
     public function close(PurchaseOrder $order): PurchaseOrder
     {
-        return $this->transition($order, 'closed', 'closed_by', 'closed_at', ['confirmed', 'received', 'billed']);
+        return DocumentLock::run($order, function () use ($order): PurchaseOrder {
+            return $this->transition($order, 'closed', 'closed_by', 'closed_at', ['confirmed', 'received', 'billed']);
+        });
     }
 
     public function refreshReceiptStatus(PurchaseOrder $order): PurchaseOrder
@@ -293,18 +304,18 @@ class PurchaseOrderService
      */
     public function delete(PurchaseOrder $document, ?string $reason = null): void
     {
-        $this->changePolicy()->assertDocumentChange(
-            TransactionPolicyService::CHANGE_DELETE,
-            TransactionModule::PURCHASE,
-            (string) $document->status,
-            $this->dependents($document),
-            null,
-            self::DELETABLE_IN_LOCK,
-        );
+        DocumentLock::run($document, function () use ($document, $reason): void {
+            $this->changePolicy()->assertDocumentChange(
+                TransactionPolicyService::CHANGE_DELETE,
+                TransactionModule::PURCHASE,
+                (string) $document->status,
+                $this->dependents($document),
+                null,
+                self::DELETABLE_IN_LOCK,
+            );
 
-        $reason = trim((string) $reason);
+            $reason = trim((string) $reason);
 
-        DB::connection('tenant')->transaction(function () use ($document, $reason): void {
             $this->auditPurchase($this->auditLogService, 'purchase_order.deleted', $document, 'order_number', ['reason' => $reason, 'permanent' => true]);
             $document->lines()->delete();
             $document->delete();

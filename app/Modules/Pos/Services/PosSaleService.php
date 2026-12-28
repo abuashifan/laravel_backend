@@ -6,6 +6,7 @@ use App\Modules\Pos\Models\PosCustomer;
 use App\Modules\Pos\Models\PosProduct;
 use App\Modules\Pos\Models\PosSale;
 use App\Shared\Models\User;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -183,52 +184,54 @@ class PosSaleService
      */
     public function void(PosSale $sale, User $user, string $reason, bool $approvedWithPin = false): PosSale
     {
-        if ($sale->status !== 'completed') {
-            throw ValidationException::withMessages(['sale' => ['Transaksi sudah dibatalkan.']]);
-        }
-        if ($sale->returns()->exists()) {
-            throw ValidationException::withMessages(['sale' => ['Transaksi ini sudah ada returnya; tidak bisa dibatalkan.']]);
-        }
-
-        return DB::connection('pos')->transaction(function () use ($sale, $user, $reason, $approvedWithPin) {
-            $shift = $sale->shift()->lockForUpdate()->first();
-            if (! $shift || $shift->status !== 'open') {
-                throw ValidationException::withMessages(['sale' => ['Shift transaksi ini sudah ditutup; transaksi tidak bisa dibatalkan.']]);
+        return DocumentLock::run($sale, function () use ($sale, $user, $reason, $approvedWithPin): PosSale {
+            if ($sale->status !== 'completed') {
+                throw ValidationException::withMessages(['sale' => ['Transaksi sudah dibatalkan.']]);
+            }
+            if ($sale->returns()->exists()) {
+                throw ValidationException::withMessages(['sale' => ['Transaksi ini sudah ada returnya; tidak bisa dibatalkan.']]);
             }
 
-            if ($sale->credit_amount > 0 && $sale->customer_id) {
-                $customer = PosCustomer::query()->lockForUpdate()->findOrFail($sale->customer_id);
-                if ((float) $customer->credit_balance + 0.0001 < $sale->credit_amount) {
-                    throw ValidationException::withMessages(['sale' => ['Kasbon dari transaksi ini sudah dibayar sebagian; transaksi tidak bisa dibatalkan.']]);
+            return DB::connection('pos')->transaction(function () use ($sale, $user, $reason, $approvedWithPin) {
+                $shift = $sale->shift()->lockForUpdate()->first();
+                if (! $shift || $shift->status !== 'open') {
+                    throw ValidationException::withMessages(['sale' => ['Shift transaksi ini sudah ditutup; transaksi tidak bisa dibatalkan.']]);
                 }
-                $customer->forceFill(['credit_balance' => round((float) $customer->credit_balance - $sale->credit_amount, 2)])->save();
-            }
 
-            foreach ($sale->lines as $line) {
-                $product = $line->product_id ? PosProduct::query()->find($line->product_id) : null;
-                if ($product) {
-                    $this->stock->move($product, (float) $line->quantity, 'void', 'pos_sale', $sale->id, 'Batal '.$sale->number, $user->id);
+                if ($sale->credit_amount > 0 && $sale->customer_id) {
+                    $customer = PosCustomer::query()->lockForUpdate()->findOrFail($sale->customer_id);
+                    if ((float) $customer->credit_balance + 0.0001 < $sale->credit_amount) {
+                        throw ValidationException::withMessages(['sale' => ['Kasbon dari transaksi ini sudah dibayar sebagian; transaksi tidak bisa dibatalkan.']]);
+                    }
+                    $customer->forceFill(['credit_balance' => round((float) $customer->credit_balance - $sale->credit_amount, 2)])->save();
                 }
-            }
 
-            $sale->forceFill([
-                'status' => 'voided',
-                'voided_at' => now(),
-                'voided_by' => $user->id,
-                'void_reason' => $reason,
-            ])->save();
+                foreach ($sale->lines as $line) {
+                    $product = $line->product_id ? PosProduct::query()->find($line->product_id) : null;
+                    if ($product) {
+                        $this->stock->move($product, (float) $line->quantity, 'void', 'pos_sale', $sale->id, 'Batal '.$sale->number, $user->id);
+                    }
+                }
 
-            $this->audit->record(
-                'sale.void',
-                "Transaksi {$sale->number} dibatalkan.",
-                $user,
-                ['type' => 'sale', 'id' => $sale->id, 'label' => $sale->number],
-                ['total' => (float) $sale->total, 'payment_method' => $sale->payment_method],
-                $reason,
-                $approvedWithPin,
-            );
+                $sale->forceFill([
+                    'status' => 'voided',
+                    'voided_at' => now(),
+                    'voided_by' => $user->id,
+                    'void_reason' => $reason,
+                ])->save();
 
-            return $sale->refresh()->load('lines', 'customer');
+                $this->audit->record(
+                    'sale.void',
+                    "Transaksi {$sale->number} dibatalkan.",
+                    $user,
+                    ['type' => 'sale', 'id' => $sale->id, 'label' => $sale->number],
+                    ['total' => (float) $sale->total, 'payment_method' => $sale->payment_method],
+                    $reason,
+                    $approvedWithPin,
+                );
+
+                return $sale->refresh()->load('lines', 'customer');
+            });
         });
     }
 

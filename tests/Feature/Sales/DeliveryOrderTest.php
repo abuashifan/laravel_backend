@@ -123,6 +123,20 @@ class DeliveryOrderTest extends SalesTestCase
         ], $ctx['headers'])->assertStatus(422);
     }
 
+    public function test_second_full_delivery_of_the_same_order_is_rejected(): void
+    {
+        $ctx = $this->setUpTenant();
+        $order = $this->createSalesOrder($ctx, ['lines' => [['description' => 'Goods', 'quantity' => 5, 'unit_price' => 100]]]);
+        $first = $this->postJson('/api/sales/delivery-orders/from-sales-order/'.$order['id'], [], $ctx['headers'])->assertStatus(201)->json('data');
+        $second = $this->postJson('/api/sales/delivery-orders/from-sales-order/'.$order['id'], [], $ctx['headers'])->assertStatus(201)->json('data');
+
+        $this->patchJson('/api/sales/delivery-orders/'.$first['id'].'/deliver', [], $ctx['headers'])->assertStatus(200);
+        $this->patchJson('/api/sales/delivery-orders/'.$second['id'].'/deliver', [], $ctx['headers'])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 'DELIVERY_QUANTITY_EXCEEDS_REMAINING');
+        $this->assertSame(5.0, (float) SalesOrderLine::query()->find($order['lines'][0]['id'])->delivered_quantity);
+    }
+
     public function test_delivered_quantity_updates_sales_order_line_and_status(): void
     {
         $ctx = $this->setUpTenant();

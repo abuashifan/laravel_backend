@@ -12,6 +12,7 @@ use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\TracksDocumentHistory;
 use App\Shared\TransactionLifecycle\TransactionDateGuardService;
 use App\Shared\TransactionLifecycle\TransactionDependents;
@@ -137,16 +138,16 @@ class CashReceiptService
 
     public function post(CashReceipt $receipt): CashReceipt
     {
-        if ($receipt->status === 'posted') {
-            return $receipt;
-        }
-        $this->guardDate((string) $receipt->receipt_date);
+        return DocumentLock::run($receipt, function () use ($receipt): CashReceipt {
+            if ($receipt->status === 'posted') {
+                return $receipt;
+            }
+            $this->guardDate((string) $receipt->receipt_date);
 
-        if (! $this->cashBankAccountService->isCashBankAccount((int) $receipt->cash_bank_account_id)) {
-            throw ApiException::make('CASH_BANK_ACCOUNT_REQUIRED', 'Cash/bank account must be a cash/bank marked COA.', 422);
-        }
+            if (! $this->cashBankAccountService->isCashBankAccount((int) $receipt->cash_bank_account_id)) {
+                throw ApiException::make('CASH_BANK_ACCOUNT_REQUIRED', 'Cash/bank account must be a cash/bank marked COA.', 422);
+            }
 
-        return DB::connection('tenant')->transaction(function () use ($receipt) {
             $receipt->loadMissing('lines');
             if ($receipt->lines->count() === 0) {
                 throw ApiException::make('LINES_REQUIRED', 'Cash receipt lines are required.', 422);
@@ -165,13 +166,13 @@ class CashReceiptService
 
     public function void(CashReceipt $receipt, ?string $reason = null): CashReceipt
     {
-        if ($receipt->status === 'void') {
-            throw ApiException::make('CASH_RECEIPT_ALREADY_VOID', 'Cash receipt already void.', 422);
-        }
-        $reason = $this->voidEffectService->requireReason($reason);
-        $this->guardDate((string) $receipt->receipt_date, 'void');
+        return DocumentLock::run($receipt, function () use ($receipt, $reason): CashReceipt {
+            if ($receipt->status === 'void') {
+                throw ApiException::make('CASH_RECEIPT_ALREADY_VOID', 'Cash receipt already void.', 422);
+            }
+            $reason = $this->voidEffectService->requireReason($reason);
+            $this->guardDate((string) $receipt->receipt_date, 'void');
 
-        return DB::connection('tenant')->transaction(function () use ($receipt, $reason) {
             $journalIds = $this->voidEffectService->voidJournalsForSource('cash_receipt', (int) $receipt->id, $reason);
             $receipt->status = 'void';
             $receipt->voided_by = auth()->id();
@@ -191,7 +192,9 @@ class CashReceiptService
      */
     public function update(CashReceipt $receipt, array $data): CashReceipt
     {
-        return $this->withDocumentHistory($receipt, fn (): CashReceipt => $this->applyUpdate($receipt, $data));
+        return DocumentLock::run($receipt, function () use ($receipt, $data): CashReceipt {
+            return $this->withDocumentHistory($receipt, fn (): CashReceipt => $this->applyUpdate($receipt, $data));
+        });
     }
 
     private function applyUpdate(CashReceipt $receipt, array $data): CashReceipt
@@ -227,17 +230,17 @@ class CashReceiptService
      */
     public function delete(CashReceipt $receipt, ?string $reason = null): void
     {
-        $this->changePolicy()->assertDocumentChange(
-            TransactionPolicyService::CHANGE_DELETE,
-            TransactionModule::CASH_BANK,
-            (string) $receipt->status,
-            $this->dependents($receipt),
-            $receipt->receipt_date?->toDateString(),
-        );
+        DocumentLock::run($receipt, function () use ($receipt, $reason): void {
+            $this->changePolicy()->assertDocumentChange(
+                TransactionPolicyService::CHANGE_DELETE,
+                TransactionModule::CASH_BANK,
+                (string) $receipt->status,
+                $this->dependents($receipt),
+                $receipt->receipt_date?->toDateString(),
+            );
 
-        $reason = trim((string) $reason);
+            $reason = trim((string) $reason);
 
-        DB::connection('tenant')->transaction(function () use ($receipt, $reason): void {
             if ($receipt->status === 'draft') {
                 $receipt->lines()->delete();
                 $receipt->forceDelete();

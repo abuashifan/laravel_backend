@@ -16,6 +16,12 @@ class StockMovementJournalService
 
     public function createInventoryJournalForMovement(StockMovement $movement): ?JournalEntry
     {
+        // Barang masuk dari tagihan langsung dicatat oleh jurnal tagihannya, bukan jurnal mutasi.
+        // Pembatalannya juga lewat jurnal tagihan; jurnal pembalik di sini akan mengurangi persediaan dua kali.
+        if ($movement->reversal_of_id && ! StockMovement::query()->whereKey($movement->reversal_of_id)->whereNotNull('journal_entry_id')->exists()) {
+            return null;
+        }
+
         return match ((string) $movement->movement_type) {
             'purchase_in' => $this->createPurchaseInJournal($movement),
             'purchase_return_out' => $this->createPurchaseReturnOutJournal($movement),

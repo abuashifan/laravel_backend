@@ -29,7 +29,7 @@ class JournalPostingService
             throw ApiException::make(ApiErrorCode::VALIDATION_ERROR, 'Journal must be balanced before posting.', 422, $balanced['errors'] ?? []);
         }
 
-        return DB::transaction(function () use ($journal, $userId) {
+        return DB::connection('tenant')->transaction(function () use ($journal, $userId) {
             $journal->status = 'posted';
             $journal->posted_by = $userId;
             $journal->posted_at = now();

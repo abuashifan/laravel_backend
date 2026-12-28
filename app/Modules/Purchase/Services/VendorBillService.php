@@ -24,6 +24,7 @@ use App\Shared\DocumentNumbering\DocumentNumberService;
 use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
+use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\PaymentTermDueDateService;
 use App\Shared\TransactionLifecycle\TracksDocumentHistory;
 use App\Shared\TransactionLifecycle\TransactionDateGuardService;
@@ -153,7 +154,9 @@ class VendorBillService
      */
     public function update(VendorBill $bill, array $data): VendorBill
     {
-        return $this->withDocumentHistory($bill, fn (): VendorBill => $this->applyUpdate($bill, $data));
+        return DocumentLock::run($bill, function () use ($bill, $data): VendorBill {
+            return $this->withDocumentHistory($bill, fn (): VendorBill => $this->applyUpdate($bill, $data));
+        });
     }
 
     private function applyUpdate(VendorBill $bill, array $data): VendorBill
@@ -192,17 +195,17 @@ class VendorBillService
      */
     public function delete(VendorBill $bill, ?string $reason = null): void
     {
-        $this->changePolicy()->assertDocumentChange(
-            TransactionPolicyService::CHANGE_DELETE,
-            TransactionModule::PURCHASE,
-            (string) $bill->status,
-            $this->dependents($bill),
-            $bill->bill_date?->toDateString(),
-        );
+        DocumentLock::run($bill, function () use ($bill, $reason): void {
+            $this->changePolicy()->assertDocumentChange(
+                TransactionPolicyService::CHANGE_DELETE,
+                TransactionModule::PURCHASE,
+                (string) $bill->status,
+                $this->dependents($bill),
+                $bill->bill_date?->toDateString(),
+            );
 
-        $reason = trim((string) $reason);
+            $reason = trim((string) $reason);
 
-        DB::connection('tenant')->transaction(function () use ($bill, $reason): void {
             if (in_array($bill->status, ['draft', 'approved'], true)) {
                 $this->auditPurchase($this->auditLogService, 'vendor_bill.deleted', $bill, 'bill_number', ['reason' => $reason, 'permanent' => true]);
                 $bill->lines()->delete();
@@ -305,84 +308,91 @@ class VendorBillService
 
     public function createFromPurchaseOrder(PurchaseOrder $order, array $overrides = []): VendorBill
     {
-        $this->guardConvertibleSource($order->status, 'purchase order');
-        $order->loadMissing('lines');
-        $lines = $this->purchaseOrderBillLines($order, (array) ($overrides['lines'] ?? []));
-        $data = array_merge([
-            'bill_date' => now()->toDateString(),
-            'vendor_id' => $order->vendor_id,
-            'purchase_order_id' => $order->id,
-            'buyer_id' => $order->buyer_id,
-            'currency_code' => $order->currency_code,
-            'exchange_rate' => $order->exchange_rate,
-            'is_taxable' => $order->is_taxable,
-            'tax_included' => $order->tax_included,
-            'header_discount_type' => $order->header_discount_type,
-            'header_discount_value' => $order->header_discount_value,
-            'source_type' => 'purchase_order',
-            'source_id' => $order->id,
-            'source_number' => $order->order_number,
-            'source_revision' => $order->revision_no,
-            'lines' => $lines,
-        ], $overrides, ['lines' => $lines]);
+        return DocumentLock::run($order, function () use ($order, $overrides): VendorBill {
+            $this->guardConvertibleSource($order->status, 'purchase order');
+            $order->loadMissing('lines');
+            $lines = $this->purchaseOrderBillLines($order, (array) ($overrides['lines'] ?? []));
+            $data = array_merge([
+                'bill_date' => now()->toDateString(),
+                'vendor_id' => $order->vendor_id,
+                'purchase_order_id' => $order->id,
+                'buyer_id' => $order->buyer_id,
+                'currency_code' => $order->currency_code,
+                'exchange_rate' => $order->exchange_rate,
+                'is_taxable' => $order->is_taxable,
+                'tax_included' => $order->tax_included,
+                'header_discount_type' => $order->header_discount_type,
+                'header_discount_value' => $order->header_discount_value,
+                'source_type' => 'purchase_order',
+                'source_id' => $order->id,
+                'source_number' => $order->order_number,
+                'source_revision' => $order->revision_no,
+                'lines' => $lines,
+            ], $overrides, ['lines' => $lines]);
 
-        if (! array_key_exists('applied_vendor_deposit_amount', $data)) {
-            $data['applied_vendor_deposit_amount'] = min($this->depositService->calculateAvailableForPurchaseOrder($order), $this->previewGrandTotal($data));
-        }
+            if (! array_key_exists('applied_vendor_deposit_amount', $data)) {
+                $data['applied_vendor_deposit_amount'] = min($this->depositService->calculateAvailableForPurchaseOrder($order), $this->previewGrandTotal($data));
+            }
 
-        return $this->create($data);
+            return $this->create($data);
+        });
     }
 
     public function createFromGoodsReceipt(GoodsReceipt $goodsReceipt, array $overrides = []): VendorBill
     {
-        if (! in_array($goodsReceipt->status, ['received', 'partially_billed'], true)) {
-            throw ApiException::make('GOODS_RECEIPT_NOT_RECEIVED', 'Only received goods receipts can be billed.', 422);
-        }
-        $goodsReceipt->loadMissing('lines');
-        $lines = $this->goodsReceiptBillLines($goodsReceipt, (array) ($overrides['lines'] ?? []));
-        // Penerimaan tanpa Pesanan Pembelian tidak punya harga: baris ditagih dengan harga 0 dan
-        // tagihan tetap draft (tidak auto-post) supaya harganya bisa diisi dulu.
-        $hasUnpricedLine = collect($lines)->contains(fn (array $line): bool => empty($line['purchase_order_line_id']));
+        return DocumentLock::run($goodsReceipt, function () use ($goodsReceipt, $overrides): VendorBill {
+            if (! in_array($goodsReceipt->status, ['received', 'partially_billed'], true)) {
+                throw ApiException::make('GOODS_RECEIPT_NOT_RECEIVED', 'Only received goods receipts can be billed.', 422);
+            }
+            $goodsReceipt->loadMissing('lines');
+            $lines = $this->goodsReceiptBillLines($goodsReceipt, (array) ($overrides['lines'] ?? []));
+            // Penerimaan tanpa Pesanan Pembelian tidak punya harga: baris ditagih dengan harga 0 dan
+            // tagihan tetap draft (tidak auto-post) supaya harganya bisa diisi dulu.
+            $hasUnpricedLine = collect($lines)->contains(fn (array $line): bool => empty($line['purchase_order_line_id']));
 
-        return $this->create(array_merge([
-            'bill_date' => now()->toDateString(),
-            'vendor_id' => $goodsReceipt->vendor_id,
-            'purchase_order_id' => $goodsReceipt->purchase_order_id,
-            'goods_receipt_id' => $goodsReceipt->id,
-            'source_type' => 'goods_receipt',
-            'source_id' => $goodsReceipt->id,
-            'source_number' => $goodsReceipt->receipt_number,
-            'source_revision' => $goodsReceipt->revision_no,
-            'lines' => $lines,
-        ], $overrides, ['lines' => $lines]), ['suppress_auto_post' => $hasUnpricedLine]);
+            return $this->create(array_merge([
+                'bill_date' => now()->toDateString(),
+                'vendor_id' => $goodsReceipt->vendor_id,
+                'purchase_order_id' => $goodsReceipt->purchase_order_id,
+                'goods_receipt_id' => $goodsReceipt->id,
+                'source_type' => 'goods_receipt',
+                'source_id' => $goodsReceipt->id,
+                'source_number' => $goodsReceipt->receipt_number,
+                'source_revision' => $goodsReceipt->revision_no,
+                'lines' => $lines,
+            ], $overrides, ['lines' => $lines]), ['suppress_auto_post' => $hasUnpricedLine]);
+        });
     }
 
     public function approve(VendorBill $bill): VendorBill
     {
-        if ($bill->status !== 'draft') {
-            throw ApiException::make('INVALID_VENDOR_BILL_STATUS', 'Invalid vendor bill status transition.', 422);
-        }
-        $bill->status = 'approved';
-        $bill->approved_by = auth()->id();
-        $bill->approved_at = now();
-        $bill->save();
+        return DocumentLock::run($bill, function () use ($bill): VendorBill {
+            if ($bill->status !== 'draft') {
+                throw ApiException::make('INVALID_VENDOR_BILL_STATUS', 'Invalid vendor bill status transition.', 422);
+            }
+            $bill->status = 'approved';
+            $bill->approved_by = auth()->id();
+            $bill->approved_at = now();
+            $bill->save();
 
-        return $bill->refresh()->load('lines', 'vendor');
+            return $bill->refresh()->load('lines', 'vendor');
+        });
     }
 
     public function post(VendorBill $bill, ?float $appliedVendorDepositAmount = null): VendorBill
     {
-        if (! in_array($bill->status, ['draft', 'approved'], true)) {
-            throw ApiException::make('INVALID_VENDOR_BILL_STATUS', 'Vendor bill cannot be posted from current status.', 422);
-        }
-        $this->guardDate((string) $bill->bill_date);
+        return DocumentLock::run($bill, function () use ($bill, $appliedVendorDepositAmount): VendorBill {
+            if (! in_array($bill->status, ['draft', 'approved'], true)) {
+                throw ApiException::make('INVALID_VENDOR_BILL_STATUS', 'Vendor bill cannot be posted from current status.', 422);
+            }
+            $this->guardDate((string) $bill->bill_date);
 
-        if ((float) $bill->tax_total > 0) {
-            $this->assertMapping('purchase.tax_input');
-        }
+            if ((float) $bill->tax_total > 0) {
+                $this->assertMapping('purchase.tax_input');
+            }
 
-        return DB::connection('tenant')->transaction(function () use ($bill, $appliedVendorDepositAmount) {
             $bill->load('lines.product', 'vendor');
+            DocumentLock::source(GoodsReceipt::class, $bill->goods_receipt_id, 'Penerimaan barang');
             $this->validateSourceRemainingQuantities($bill);
             if (! $bill->goods_receipt_id) {
                 $this->validateStockWarehousesForPurchaseLines($bill->lines->toArray());
@@ -415,22 +425,23 @@ class VendorBillService
 
     public function void(VendorBill $bill, ?string $reason = null): VendorBill
     {
-        if ($bill->status === 'void') {
-            throw ApiException::make('VENDOR_BILL_ALREADY_VOID', 'Vendor bill already void.', 422);
-        }
-        $reason = $this->voidEffectService->requireReason($reason);
-        $this->guardDate((string) $bill->bill_date, 'void');
-        if (VendorPayment::query()->where('vendor_bill_id', $bill->id)->where('status', 'posted')->exists()) {
-            throw ApiException::make('VENDOR_BILL_HAS_PAYMENT', 'Void posted vendor payments before voiding this bill.', 422);
-        }
-        if (PurchaseReturn::query()->where('vendor_bill_id', $bill->id)->where('status', 'posted')->exists()) {
-            throw ApiException::make('VENDOR_BILL_HAS_RETURN', 'Void posted purchase returns before voiding this bill.', 422);
-        }
-        if ($bill->lines()->where('capitalized_amount', '>', 0)->exists()) {
-            throw ApiException::make('VENDOR_BILL_HAS_CAPITALIZED_FIXED_ASSET', 'Vendor bill has capitalized fixed asset lines and cannot be voided directly.', 422);
-        }
+        return DocumentLock::run($bill, function () use ($bill, $reason): VendorBill {
+            if ($bill->status === 'void') {
+                throw ApiException::make('VENDOR_BILL_ALREADY_VOID', 'Vendor bill already void.', 422);
+            }
+            $reason = $this->voidEffectService->requireReason($reason);
+            $this->guardDate((string) $bill->bill_date, 'void');
+            $paymentIds = VendorPaymentLine::query()->where('vendor_bill_id', $bill->id)->select('vendor_payment_id');
+            if (VendorPayment::query()->where('status', 'posted')->where(fn ($q) => $q->where('vendor_bill_id', $bill->id)->orWhereIn('id', $paymentIds))->exists()) {
+                throw ApiException::make('VENDOR_BILL_HAS_PAYMENT', 'Void posted vendor payments before voiding this bill.', 422);
+            }
+            if (PurchaseReturn::query()->where('vendor_bill_id', $bill->id)->where('status', 'posted')->exists()) {
+                throw ApiException::make('VENDOR_BILL_HAS_RETURN', 'Void posted purchase returns before voiding this bill.', 422);
+            }
+            if ($bill->lines()->where('capitalized_amount', '>', 0)->exists()) {
+                throw ApiException::make('VENDOR_BILL_HAS_CAPITALIZED_FIXED_ASSET', 'Vendor bill has capitalized fixed asset lines and cannot be voided directly.', 422);
+            }
 
-        return DB::connection('tenant')->transaction(function () use ($bill, $reason) {
             [$journalIds, $movementIds, $allocations] = $this->reversePostingEffects($bill, $reason);
             $bill->status = 'void';
             $bill->voided_by = auth()->id();
