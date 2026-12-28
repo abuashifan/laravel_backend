@@ -31,7 +31,10 @@ class ProductHistoryReportService
      * `sign` mengikuti arah persediaan: faktur penjualan dan retur pembelian
      * mengurangi stok, tagihan vendor dan retur penjualan menambahnya.
      *
-     * @var list<array{model: class-string, header_table: string, header_key: string, date_column: string, number_column: string, contact_column: string, type: string, direction: string, sign: int}>
+     * `statuses` adalah semua status sesudah posting. Status faktur berubah saat
+     * dibayar atau diretur, tetapi barangnya tetap pernah dijual/dibeli.
+     *
+     * @var list<array{model: class-string, header_table: string, header_key: string, date_column: string, number_column: string, contact_column: string, type: string, statuses: list<string>, direction: string, sign: int}>
      */
     private const SOURCES = [
         [
@@ -42,6 +45,7 @@ class ProductHistoryReportService
             'number_column' => 'invoice_number',
             'contact_column' => 'customer_id',
             'type' => 'sales_invoice',
+            'statuses' => ['posted', 'partially_paid', 'paid', 'returned'],
             'direction' => 'out',
             'sign' => -1,
         ],
@@ -53,6 +57,7 @@ class ProductHistoryReportService
             'number_column' => 'return_number',
             'contact_column' => 'customer_id',
             'type' => 'sales_return',
+            'statuses' => ['posted'],
             'direction' => 'in',
             'sign' => 1,
         ],
@@ -64,6 +69,7 @@ class ProductHistoryReportService
             'number_column' => 'bill_number',
             'contact_column' => 'vendor_id',
             'type' => 'vendor_bill',
+            'statuses' => ['posted', 'partially_paid', 'paid', 'returned'],
             'direction' => 'in',
             'sign' => 1,
         ],
@@ -75,6 +81,7 @@ class ProductHistoryReportService
             'number_column' => 'return_number',
             'contact_column' => 'vendor_id',
             'type' => 'purchase_return',
+            'statuses' => ['posted'],
             'direction' => 'out',
             'sign' => -1,
         ],
@@ -172,7 +179,7 @@ class ProductHistoryReportService
             ->leftJoin('contacts as ctc', 'ctc.id', '=', "hdr.{$source['contact_column']}")
             ->leftJoin('departments as dpt', 'dpt.id', '=', "{$lines}.department_id")
             ->leftJoin('projects as prj', 'prj.id', '=', "{$lines}.project_id")
-            ->where('hdr.status', 'posted')
+            ->whereIn('hdr.status', $source['statuses'])
             ->where("{$lines}.product_id", (int) $filters['product_id']);
 
         // Rentang tanggal dikenakan pada kolom tanggal dokumen masing-masing,
@@ -237,6 +244,8 @@ class ProductHistoryReportService
             ->leftJoin('departments as dpt', 'dpt.id', '=', 'stock_movement_lines.department_id')
             ->leftJoin('projects as prj', 'prj.id', '=', 'stock_movement_lines.project_id')
             ->where('hdr.status', 'posted')
+            // Pasangan pembalik: pergerakan aslinya sudah void dan tidak tampil, jadi pembaliknya juga tidak.
+            ->whereNull('hdr.reversal_of_id')
             ->where('stock_movement_lines.product_id', (int) $filters['product_id'])
             ->where(function ($q) {
                 $q->whereNull('hdr.source_type')

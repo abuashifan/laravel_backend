@@ -183,6 +183,8 @@ class StockMovementService
             $movement->loadMissing('lines');
             $this->validation->validateLines($movement->lines->toArray());
 
+            $this->stockBalanceService->lockBalancesFor($movement->lines);
+
             $totalQty = 0.0;
             $totalValue = 0.0;
             foreach ($movement->lines as $ln) {

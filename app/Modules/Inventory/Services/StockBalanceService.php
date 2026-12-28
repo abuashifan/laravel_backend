@@ -26,6 +26,45 @@ class StockBalanceService
         ]);
     }
 
+    /**
+     * Ambil saldo sambil mengunci barisnya sampai transaksi selesai.
+     *
+     * Saldo dihitung dengan baca-hitung-simpan. Tanpa kunci, dua dokumen barang yang sama yang
+     * diposting bersamaan membaca angka awal yang sama, lalu yang terakhir menimpa yang pertama.
+     */
+    private function lockBalance(int $productId, int $warehouseId): StockBalance
+    {
+        $locked = fn (): ?StockBalance => StockBalance::query()
+            ->where('product_id', $productId)
+            ->where('warehouse_id', $warehouseId)
+            ->lockForUpdate()
+            ->first();
+
+        if ($balance = $locked()) {
+            return $balance;
+        }
+
+        // Baris belum ada: buat dulu, lalu baca ulang karena proses lain bisa lebih dulu membuat dan mengisinya.
+        $this->getOrCreateBalance($productId, $warehouseId);
+
+        return $locked() ?? throw ApiException::make('STOCK_BALANCE_NOT_FOUND', 'Stock balance not found.', 422);
+    }
+
+    /**
+     * Kunci semua saldo yang akan disentuh sebuah mutasi dengan urutan tetap, supaya dua dokumen
+     * dengan urutan barang berbeda tidak saling menunggu (deadlock).
+     *
+     * @param  iterable<StockMovementLine>  $lines
+     */
+    public function lockBalancesFor(iterable $lines): void
+    {
+        collect($lines)
+            ->map(fn (StockMovementLine $line): array => [(int) $line->product_id, (int) $line->warehouse_id])
+            ->unique(fn (array $pair): string => implode(':', $pair))
+            ->sort()
+            ->each(fn (array $pair): StockBalance => $this->lockBalance(...$pair));
+    }
+
     public function getBalance(int $productId, int $warehouseId): ?StockBalance
     {
         return StockBalance::query()
@@ -46,7 +85,7 @@ class StockBalanceService
             throw ApiException::make('INVALID_STOCK_MOVEMENT_QUANTITY', 'Invalid stock movement quantity.', 422);
         }
 
-        $balance = $this->getOrCreateBalance((int) $line->product_id, (int) $line->warehouse_id);
+        $balance = $this->lockBalance((int) $line->product_id, (int) $line->warehouse_id);
 
         if ($direction === 'out') {
             $this->assertSufficientStock((int) $line->product_id, (int) $line->warehouse_id, $qty);

@@ -4,6 +4,7 @@ namespace Tests\Feature\Purchase;
 
 use App\Modules\Journal\Models\JournalEntry;
 use App\Modules\Purchase\Models\VendorBill;
+use App\Modules\Purchase\Models\VendorPayment;
 
 /**
  * Retur dari tagihan yang sudah dibayar: nilai retur melebihi sisa hutang, jadi pemasok punya saldo debit.
@@ -114,6 +115,23 @@ class PurchaseReturnRefundTest extends PurchaseTestCase
         // Batalkan retur: tagihan kembali terbuka.
         $this->patchJson('/api/purchase/returns/'.$return['id'].'/void', ['reason' => 'salah'], $ctx['headers'])->assertOk();
         $this->assertSame('posted', VendorBill::query()->find($bill['id'])->status);
+    }
+
+    public function test_bill_covered_only_by_returns_after_its_payment_is_voided_is_returned_not_paid(): void
+    {
+        $ctx = $this->setUpTenant();
+        $accounts = $this->seedPurchaseMappings();
+        $bill = $this->paidBill($ctx, $accounts['cash']);
+        $return = $this->postJson('/api/purchase/returns/from-bill/'.$bill['id'], [], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/purchase/returns/'.$return['id'].'/post', [], $ctx['headers'])->assertOk();
+
+        $payment = VendorPayment::query()->where('vendor_id', $bill['vendor_id'])->firstOrFail();
+        $this->patchJson('/api/purchase/payments/'.$payment->id.'/void', ['reason' => 'salah catat'], $ctx['headers'])->assertOk();
+
+        $fresh = VendorBill::query()->find($bill['id']);
+        $this->assertSame('returned', $fresh->status);
+        $this->assertEquals(0.0, (float) $fresh->balance_due);
+        $this->assertEquals(0.0, $this->vendorBalance($ctx, $bill['vendor_id']));
     }
 
     private function vendorBalance(array $ctx, int $vendorId): float

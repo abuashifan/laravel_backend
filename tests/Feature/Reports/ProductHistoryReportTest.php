@@ -136,6 +136,52 @@ class ProductHistoryReportTest extends PurchaseTestCase
     }
 
     /**
+     * Status faktur berubah setelah dibayar atau diretur, tetapi barangnya tetap
+     * pernah dijual/dibeli. Kalau hanya "posted" yang dibaca, total jadi minus
+     * karena returnya terhitung sedangkan fakturnya tidak.
+     */
+    public function test_includes_paid_and_returned_invoices_next_to_their_returns(): void
+    {
+        $ctx = $this->setUpTenant();
+        $customer = $this->makeContact('Customer', 'customer');
+        $vendor = $this->makeContact('Vendor', 'supplier');
+        $product = $this->makeProduct('PRD-A', 'Alpha');
+
+        foreach (['partially_paid', 'paid', 'returned'] as $status) {
+            $this->makeSalesInvoiceLine($customer, '2026-06-01', $status, $product, 10, 1000, 10000);
+            $this->makeVendorBillLine($vendor, '2026-06-01', $status, $product, 20, 500, 10000);
+        }
+        $this->makeSalesInvoiceLine($customer, '2026-06-01', 'void', $product, 99, 1000, 99000);
+        $this->makeVendorBillLine($vendor, '2026-06-01', 'void', $product, 99, 500, 49500);
+        $this->makeSalesReturnLine($customer, '2026-06-02', 'posted', $product, 12, 1000, 12000);
+        $this->makePurchaseReturnLine($vendor, '2026-06-02', 'posted', $product, 25, 500, 12500);
+
+        $res = $this->getJson(self::URI."?product_id={$product}", $ctx['headers'])->assertStatus(200);
+
+        $this->assertCount(8, $res->json('data.rows'));
+        $this->assertEquals(18.0, $res->json('data.totals.sold_qty'));
+        $this->assertEquals(18000.0, $res->json('data.totals.sold_value'));
+        $this->assertEquals(35.0, $res->json('data.totals.purchased_qty'));
+        $this->assertEquals(17500.0, $res->json('data.totals.purchased_value'));
+    }
+
+    public function test_excludes_voided_movement_together_with_its_reversal(): void
+    {
+        $ctx = $this->setUpTenant();
+        $product = $this->makeProduct('PRD-A', 'Alpha');
+
+        $original = $this->makeStockMovementLine('adjustment', 'ADJ-0001', '2026-07-15', $product, 'out', 3, 1000);
+        StockMovement::query()->whereKey($original)->update(['status' => 'void']);
+        $reversal = $this->makeStockMovementLine('stock_movement', 'MV-0001', '2026-07-15', $product, 'in', 3, 1000);
+        StockMovement::query()->whereKey($reversal)->update(['reversal_of_id' => $original]);
+
+        $res = $this->getJson(self::URI."?product_id={$product}", $ctx['headers'])->assertStatus(200);
+
+        $this->assertSame([], $res->json('data.rows'));
+        $this->assertEquals(0.0, $res->json('data.totals.adjusted_qty'));
+    }
+
+    /**
      * Filternya di tabel baris, bukan header -- baris produk lain di dokumen
      * yang sama paling mudah ikut bocor.
      */

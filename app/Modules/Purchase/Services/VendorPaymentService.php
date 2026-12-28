@@ -267,7 +267,8 @@ class VendorPaymentService
                         - (float) $bill->paid_amount - (float) $bill->settlement_discount_amount, 2);
                     $bill->balance_due = max(0, min($maximumDue, round((float) $bill->balance_due + $amount + $discount, 2)));
                     if ((float) $bill->balance_due === 0.0) {
-                        $bill->status = 'paid';
+                        // Tanpa sisa pembayaran, tagihan habis karena retur, bukan lunas (sama dengan faktur penjualan).
+                        $bill->status = (float) $bill->paid_amount > 0 ? 'paid' : 'returned';
                     } else {
                         $bill->status = $bill->paid_amount > 0 ? 'partially_paid' : 'posted';
                     }

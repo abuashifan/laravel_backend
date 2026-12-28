@@ -150,6 +150,37 @@ class StockMovementVoidTest extends TenantTestCase
         $this->assertLedgerAndValuationAgree(1000.0);
     }
 
+    public function test_migration_corrects_a_balance_that_lost_a_movement_and_leaves_correct_ones_alone(): void
+    {
+        $this->postAdjustmentInMovement();
+        $voided = $this->postAdjustmentInMovement();
+        $this->patchJson('/api/inventory/stock-movements/'.$voided->id.'/void', ['reason' => 'Salah input'], $this->headers)->assertSuccessful();
+        $before = StockBalance::query()->firstOrFail()->getAttributes();
+
+        $this->runTenantMigration('2026_12_28_000002_correct_stock_balances_that_differ_from_movements.php');
+        $this->assertSame($before, StockBalance::query()->firstOrFail()->getAttributes());
+
+        // Saldo tertimpa: hanya memuat 4 dari 10 unit.
+        StockBalance::query()->update(['quantity_on_hand' => 4, 'quantity_available' => 4, 'total_value' => 400]);
+        $this->runTenantMigration('2026_12_28_000002_correct_stock_balances_that_differ_from_movements.php');
+
+        $this->assertBalanceQuantity(10.0);
+        $this->assertLedgerAndValuationAgree(1000.0);
+        $this->assertEquals(100.0, (float) StockBalance::query()->firstOrFail()->average_cost);
+    }
+
+    private function runTenantMigration(string $file): void
+    {
+        $migration = require database_path('migrations/tenant/'.$file);
+        $default = config('database.default');
+        config(['database.default' => 'tenant']);
+        try {
+            $migration->up();
+        } finally {
+            config(['database.default' => $default]);
+        }
+    }
+
     public function test_voids_a_draft_movement_without_creating_reversal_journal(): void
     {
         $movement = $this->createDraftAdjustmentInMovement();
