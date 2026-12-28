@@ -99,7 +99,7 @@ class CashFlowDirectService
             ->join('chart_of_accounts as coa', 'coa.id', '=', 'jel.account_id')
             ->whereIn('jel.journal_entry_id', $jeIds)
             ->whereNotIn('jel.account_id', $cashAccountIds)
-            ->selectRaw('jel.journal_entry_id as je_id, jel.account_id, coa.account_code, coa.account_name, '.CashFlowService::sectionSql().' as section, SUM(jel.debit + jel.credit) as weight')
+            ->selectRaw('jel.journal_entry_id as je_id, jel.account_id, coa.account_code, coa.account_name, '.CashFlowService::sectionSql().' as section, SUM(jel.debit + jel.credit) as weight, SUM(jel.debit) as debit_sum, SUM(jel.credit) as credit_sum')
             ->groupBy('jel.journal_entry_id', 'jel.account_id', 'coa.account_code', 'coa.account_name', 'section')
             ->get();
 
@@ -122,23 +122,57 @@ class CashFlowDirectService
                 continue;
             }
 
-            $totalWeight = (float) array_sum(array_map(fn ($c) => (float) $c->weight, $contras));
+            $inShares = $this->directionalShares($contras, 'in');
+            $outShares = $this->directionalShares($contras, 'out');
 
-            foreach ($contras as $c) {
-                $proportion = $totalWeight > 0 ? ((float) $c->weight) / $totalWeight : 1.0 / count($contras);
+            foreach ($contras as $i => $c) {
                 $this->accumulate(
                     $lines,
                     (string) $c->section,
                     (int) $c->account_id,
                     (string) $c->account_name,
                     (string) $c->account_code,
-                    $cashIn * $proportion,
-                    $cashOut * $proportion,
+                    $cashIn * ($inShares[$i] ?? 0.0),
+                    $cashOut * ($outShares[$i] ?? 0.0),
                 );
             }
         }
 
         return $this->groupIntoSections($lines);
+    }
+
+    /**
+     * Porsi kas tiap akun lawan dalam satu jurnal.
+     *
+     * Kas masuk dibagi hanya ke akun lawan yang berada di sisi kredit (sumber kas), kas keluar hanya ke
+     * akun lawan di sisi debit (tujuan kas). Akun lawan di sisi sebaliknya (mis. diskon pelunasan, yang
+     * bukan kas) tidak menyerap kas: nilainya sudah mengurangi akun di sisi yang sama, sehingga
+     * "Piutang Usaha" tampil sebesar uang yang benar-benar diterima, bukan terpotong oleh diskon.
+     * Bila tidak ada akun di sisi itu, porsi dibagi menurut bobot seperti semula.
+     *
+     * @param  list<object>  $contras
+     * @return array<int,float> indeks akun lawan => porsi (total 1)
+     */
+    protected function directionalShares(array $contras, string $direction): array
+    {
+        $values = [];
+        foreach ($contras as $i => $c) {
+            $net = $direction === 'in'
+                ? (float) $c->credit_sum - (float) $c->debit_sum
+                : (float) $c->debit_sum - (float) $c->credit_sum;
+            $values[$i] = max(0.0, $net);
+        }
+
+        $total = array_sum($values);
+        if ($total > 0) {
+            return array_map(fn (float $v): float => $v / $total, $values);
+        }
+
+        $weights = array_map(fn ($c): float => (float) $c->weight, $contras);
+        $weightTotal = array_sum($weights);
+        $count = count($contras);
+
+        return array_map(fn (float $w): float => $weightTotal > 0 ? $w / $weightTotal : 1.0 / max(1, $count), $weights);
     }
 
     /**
@@ -167,6 +201,10 @@ class CashFlowDirectService
     {
         $bySection = [];
         foreach ($lines as $line) {
+            // Akun lawan yang tidak membawa kas (mis. diskon pelunasan) tidak ditampilkan.
+            if (abs((float) $line['cash_in']) < 0.005 && abs((float) $line['cash_out']) < 0.005) {
+                continue;
+            }
             $net = (float) $line['cash_in'] - (float) $line['cash_out'];
             $bySection[$line['section']][] = [
                 'account_id' => $line['account_id'],

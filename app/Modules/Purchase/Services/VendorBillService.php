@@ -522,11 +522,21 @@ class VendorBillService
 
     public function applyAvailableVendorDeposit(VendorBill $bill): VendorBill
     {
-        if (! $bill->purchase_order_id || (float) $bill->applied_vendor_deposit_amount <= 0) {
+        if (! $bill->vendor_id || (float) $bill->applied_vendor_deposit_amount <= 0) {
             return $bill;
         }
         $remaining = (float) $bill->applied_vendor_deposit_amount;
-        $deposits = VendorDeposit::query()->where('purchase_order_id', $bill->purchase_order_id)->whereIn('status', ['posted', 'partially_allocated'])->where('remaining_amount', '>', 0)->orderBy('deposit_date')->get();
+        // Sama dengan daftar "uang muka tersedia" di form tagihan: semua uang muka pemasok yang masih bersisa,
+        // yang terkait PO tagihan ini didahulukan. Dulu hanya yang terkait PO, sehingga uang muka tanpa PO
+        // ditampilkan tersedia tetapi diam-diam tidak terpakai.
+        $deposits = VendorDeposit::query()
+            ->where('vendor_id', $bill->vendor_id)
+            ->whereIn('status', ['posted', 'partially_allocated'])
+            ->where('remaining_amount', '>', 0)
+            ->when($bill->purchase_order_id, fn ($query) => $query->orderByRaw('case when purchase_order_id = ? then 0 else 1 end', [$bill->purchase_order_id]))
+            ->orderBy('deposit_date')
+            ->orderBy('id')
+            ->get();
         foreach ($deposits as $deposit) {
             if ($remaining <= 0) {
                 break;

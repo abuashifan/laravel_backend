@@ -52,6 +52,9 @@ class AccrualToCashBridgeService extends CashFlowDirectService
 
         $revenue = $this->net($start, $end, $revenueIds, null, 'credit');
         $revenueFromInvoices = $this->net($start, $end, $revenueIds, ['sales_invoice', 'sales_return'], 'credit');
+        // Diskon pelunasan yang dibukukan ke akun bertipe pendapatan (mis. Diskon Penjualan) ikut mengurangi laba rugi.
+        $revenueFromReceipts = $this->net($start, $end, $revenueIds, ['sales_receipt'], 'credit');
+        $otherRevenue = $revenue - $revenueFromInvoices - $revenueFromReceipts;
         $billed = $this->net($start, $end, $arIds, ['sales_invoice', 'sales_return'], 'debit');
         $arChange = $this->net($start, $end, $arIds, null, 'debit');
         $arOpening = $this->openingNet($start, $arIds);
@@ -76,7 +79,8 @@ class AccrualToCashBridgeService extends CashFlowDirectService
 
         $lines = [
             $this->line('profit_loss_revenue', 'Pendapatan di Laba Rugi', $revenue),
-            $this->line('non_invoice_revenue', 'Dikurangi: pendapatan di luar faktur (jurnal, penerimaan kas langsung)', -($revenue - $revenueFromInvoices)),
+            $this->line('non_invoice_revenue', 'Dikurangi: pendapatan lain di luar faktur (jurnal, penerimaan kas langsung)', -$otherRevenue),
+            $this->line('receipt_discount_revenue', 'Ditambah kembali: diskon pelunasan yang sudah mengurangi pendapatan di Laba Rugi', -$revenueFromReceipts),
             $this->line('invoice_revenue', 'Pendapatan penjualan bersih dari faktur dan retur', $revenueFromInvoices, 'subtotal'),
             $this->line('tax', 'Ditambah: PPN dan pungutan lain pada faktur', $billed - $revenueFromInvoices),
             $this->line('billed', 'Tagihan bersih (faktur dikurangi retur)', $billed, 'subtotal'),

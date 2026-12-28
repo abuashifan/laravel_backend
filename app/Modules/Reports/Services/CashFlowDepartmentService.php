@@ -68,7 +68,7 @@ class CashFlowDepartmentService extends CashFlowDirectService
             }
             $line['cash_in'] = array_sum(array_column($line['by_department'], 'cash_in'));
             $line['cash_out'] = array_sum(array_column($line['by_department'], 'cash_out'));
-            if ($line['by_department'] === []) {
+            if ($line['by_department'] === [] || (abs((float) $line['cash_in']) < 0.005 && abs((float) $line['cash_out']) < 0.005)) {
                 unset($lines[$key]);
             }
         }
@@ -118,7 +118,7 @@ class CashFlowDepartmentService extends CashFlowDirectService
             ->join('chart_of_accounts as coa', 'coa.id', '=', 'jel.account_id')
             ->whereIn('jel.journal_entry_id', $jeIds)
             ->whereNotIn('jel.account_id', $cashAccountIds)
-            ->selectRaw('jel.journal_entry_id as je_id, jel.account_id, jel.department_id, coa.account_code, coa.account_name, '.CashFlowService::sectionSql().' as section, SUM(jel.debit + jel.credit) as weight')
+            ->selectRaw('jel.journal_entry_id as je_id, jel.account_id, jel.department_id, coa.account_code, coa.account_name, '.CashFlowService::sectionSql().' as section, SUM(jel.debit + jel.credit) as weight, SUM(jel.debit) as debit_sum, SUM(jel.credit) as credit_sum')
             ->groupBy('jel.journal_entry_id', 'jel.account_id', 'jel.department_id', 'coa.account_code', 'coa.account_name', 'section')
             ->get();
 
@@ -140,11 +140,11 @@ class CashFlowDepartmentService extends CashFlowDirectService
                 continue;
             }
 
-            $totalWeight = (float) array_sum(array_map(fn ($c) => (float) $c->weight, $contras));
+            $inShares = $this->directionalShares($contras, 'in');
+            $outShares = $this->directionalShares($contras, 'out');
             $docShares = $shares[(int) $je->je_id] ?? [self::NONE => 1.0];
 
-            foreach ($contras as $c) {
-                $proportion = $totalWeight > 0 ? ((float) $c->weight) / $totalWeight : 1.0 / count($contras);
+            foreach ($contras as $i => $c) {
                 $dept = $c->department_id !== null ? [(string) (int) $c->department_id => 1.0] : $docShares;
 
                 $this->add(
@@ -154,8 +154,8 @@ class CashFlowDepartmentService extends CashFlowDirectService
                     (string) $c->account_name,
                     (string) $c->account_code,
                     $dept,
-                    $cashIn * $proportion,
-                    $cashOut * $proportion,
+                    $cashIn * ($inShares[$i] ?? 0.0),
+                    $cashOut * ($outShares[$i] ?? 0.0),
                 );
             }
         }
