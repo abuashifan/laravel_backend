@@ -5,6 +5,7 @@ namespace App\Modules\Purchase\Services;
 use App\Modules\Inventory\Services\InventoryPurchaseIntegrationService;
 use App\Modules\Journal\Models\JournalEntry;
 use App\Modules\MasterData\Models\AccountMapping;
+use App\Modules\MasterData\Models\Contact;
 use App\Modules\MasterData\Models\Product;
 use App\Modules\Purchase\Models\GoodsReceipt;
 use App\Modules\Purchase\Models\GoodsReceiptLine;
@@ -104,6 +105,7 @@ class VendorBillService
         $data = $this->paymentTermDueDateService->apply($data, 'bill_date', (int) $data['vendor_id']);
 
         return DB::connection('tenant')->transaction(function () use ($company, $data, $options) {
+            $data = $this->withUniqueVendorInvoiceNumber($data, (int) $data['vendor_id'], null);
             $lines = $this->normalizePurchaseLines((array) $data['lines'], fn (array $line): array => [
                 'purchase_order_line_id' => $line['purchase_order_line_id'] ?? null,
                 'goods_receipt_line_id' => $line['goods_receipt_line_id'] ?? null,
@@ -265,6 +267,39 @@ class VendorBillService
         );
     }
 
+    /**
+     * Nomor faktur dari pemasok yang sama hanya boleh dicatat sekali, supaya satu
+     * tagihan tidak menjadi dua hutang. Tagihan yang sudah void/dihapus tidak dihitung.
+     *
+     * @param  array<string,mixed>  $data
+     * @return array<string,mixed>
+     */
+    private function withUniqueVendorInvoiceNumber(array $data, int $vendorId, ?int $exceptBillId): array
+    {
+        $number = trim((string) ($data['vendor_invoice_number'] ?? ''));
+        $data['vendor_invoice_number'] = $number !== '' ? $number : null;
+        if ($number === '') {
+            return $data;
+        }
+
+        // Kunci pemasoknya: dua orang yang mencatat faktur yang sama bersamaan harus bergantian.
+        Contact::query()->whereKey($vendorId)->lockForUpdate()->first();
+
+        $existing = VendorBill::query()
+            ->where('vendor_id', $vendorId)
+            ->whereRaw('LOWER(TRIM(vendor_invoice_number)) = ?', [mb_strtolower($number)])
+            ->whereNotIn('status', ['void', 'cancelled'])
+            ->when($exceptBillId, fn ($query) => $query->whereKeyNot($exceptBillId))
+            ->value('bill_number');
+
+        if ($existing !== null) {
+            $message = "Nomor faktur {$number} dari pemasok ini sudah dicatat di {$existing}.";
+            throw ApiException::make('VENDOR_INVOICE_NUMBER_DUPLICATE', $message, 422, ['vendor_invoice_number' => [$message]]);
+        }
+
+        return $data;
+    }
+
     private function updateDraft(VendorBill $bill, array $data): VendorBill
     {
         $data = $this->paymentTermDueDateService->apply(
@@ -275,6 +310,11 @@ class VendorBillService
         app(BusinessReferenceValidator::class)->paymentTerm(isset($data['payment_term_id']) ? (int) $data['payment_term_id'] : null);
 
         return DB::connection('tenant')->transaction(function () use ($bill, $data) {
+            $data = $this->withUniqueVendorInvoiceNumber(
+                array_merge(['vendor_invoice_number' => $bill->vendor_invoice_number], $data),
+                (int) ($data['vendor_id'] ?? $bill->vendor_id),
+                (int) $bill->id,
+            );
             $lines = $this->normalizePurchaseLines((array) ($data['lines'] ?? $bill->lines()->get()->toArray()), fn (array $line): array => [
                 'purchase_order_line_id' => $line['purchase_order_line_id'] ?? null,
                 'goods_receipt_line_id' => $line['goods_receipt_line_id'] ?? null,

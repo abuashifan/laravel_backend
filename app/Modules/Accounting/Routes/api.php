@@ -1,6 +1,7 @@
 <?php
 
 use App\Modules\Accounting\Controllers\AccountMappingHealthController;
+use App\Modules\Accounting\Controllers\DocumentEditLockController;
 use App\Modules\Accounting\Controllers\DocumentHistoryController;
 use App\Modules\Accounting\Controllers\FiscalYearClosingController;
 use App\Modules\Accounting\Controllers\FiscalYearStatusController;
@@ -10,6 +11,12 @@ use Illuminate\Support\Facades\Route;
 
 Route::middleware(['auth:sanctum', 'company.access', 'permission:dashboard.overview.view'])->group(function () {
     Route::get('/accounting/fiscal-year/status', FiscalYearStatusController::class);
+});
+
+// Kunci formulir untuk semua modul; izin edit per dokumen diperiksa di service-nya.
+Route::middleware(['auth:sanctum', 'company.access'])->group(function () {
+    Route::post('/edit-locks', [DocumentEditLockController::class, 'acquire']);
+    Route::post('/edit-locks/release', [DocumentEditLockController::class, 'release']);
 });
 
 Route::middleware(['auth:sanctum', 'company.access'])->prefix('accounting')->group(function () {
