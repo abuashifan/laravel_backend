@@ -71,6 +71,44 @@ class InvoiceSettlementSummaryTest extends SalesTestCase
 
     }
 
+    public function test_direct_cash_flow_does_not_let_a_settlement_discount_absorb_cash_and_bridge_labels_it_separately(): void
+    {
+        $ctx = $this->setUpTenant();
+        $cash = $this->seedMappings();
+        $discount = $this->account('4120', 'Diskon Penjualan', 'revenue', 'debit');
+        $customer = $this->createCustomer(['name' => 'Bu Sari']);
+        $invoice = $this->invoice($ctx, '2026-05-10', 900, $customer);
+
+        // Tunai 880 + diskon pelunasan 20 melunasi faktur 900.
+        $receipt = $this->postJson('/api/sales/receipts', [
+            'receipt_date' => '2026-05-20', 'customer_id' => $customer, 'cash_bank_account_id' => $cash, 'amount' => 880,
+            'lines' => [['sales_invoice_id' => $invoice['id'], 'amount' => 880, 'settlement_discount_amount' => 20, 'settlement_discount_account_id' => $discount]],
+        ], $ctx['headers'])->assertStatus(201)->json('data');
+        $this->patchJson('/api/sales/receipts/'.$receipt['id'].'/post', [], $ctx['headers'])->assertOk();
+
+        $q = '?start_date=2026-05-01&end_date=2026-05-31';
+        $report = $this->getJson('/api/reports/cash-flow-direct'.$q, $ctx['headers'])->assertOk();
+        $lines = collect($report->json('data.sections'))->flatMap(fn ($s) => $s['lines'])->keyBy('account_name');
+        $this->assertEquals(880.0, (float) $lines['AR']['cash_in']);          // sebesar uang yang diterima
+        $this->assertFalse($lines->has('Diskon Penjualan'));                  // diskon bukan kas
+        $this->assertEquals(880.0, (float) $report->json('data.summary.cash_in'));
+
+        // Per departemen: total kolom tetap sama dengan laporan biasa.
+        $dept = $this->getJson('/api/reports/cash-flow-department'.$q, $ctx['headers'])->assertOk();
+        $this->assertEquals(880.0, (float) $dept->json('data.summary.cash_in'));
+        $this->assertEquals(880.0, (float) collect($dept->json('data.sections'))->flatMap(fn ($s) => $s['lines'])->sum('cash_in'));
+
+        // Jembatan: diskon pelunasan yang sudah mengurangi pendapatan punya baris sendiri, dan tetap seimbang.
+        $bridge = $this->getJson('/api/reports/accrual-cash-bridge'.$q, $ctx['headers'])->assertOk();
+        $b = collect($bridge->json('data.lines'))->keyBy('key');
+        $this->assertEquals(880.0, (float) $b['profit_loss_revenue']['amount']);   // 900 - 20
+        $this->assertEquals(0.0, (float) $b['non_invoice_revenue']['amount']);
+        $this->assertEquals(20.0, (float) $b['receipt_discount_revenue']['amount']);
+        $this->assertEquals(900.0, (float) $b['invoice_revenue']['amount']);
+        $this->assertEquals(880.0, (float) $b['total_cash']['amount']);
+        $this->assertTrue((bool) $bridge->json('data.check.balanced'));
+    }
+
     public function test_requires_dates_and_permission(): void
     {
         $this->getJson('/api/sales/ar/settlement-summary')->assertStatus(401);
