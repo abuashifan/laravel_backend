@@ -39,15 +39,13 @@ class IncomeVatDifferenceService
 
     private const UNTAXED_WITHOUT_REASON = 'untaxed_without_reason';
 
-    private const RETURNED_INVOICES = 'returned_invoices';
-
     private const LPG_MARGIN = 'lpg_margin';
 
     private const UNTAXED_GOODS = 'untaxed_goods';
 
     public const LINES_WITH_DOCUMENTS = [
         self::OTHER_INCOME, self::POS, self::RETURNS, self::SETTLEMENT_DISCOUNT,
-        self::UNTAXED_WITH_REASON, self::UNTAXED_WITHOUT_REASON, self::RETURNED_INVOICES, self::LPG_MARGIN, self::UNTAXED_GOODS,
+        self::UNTAXED_WITH_REASON, self::UNTAXED_WITHOUT_REASON, self::LPG_MARGIN, self::UNTAXED_GOODS,
     ];
 
     /** Jurnal yang punya baris sendiri di laporan ini; selain itu dihitung sebagai pendapatan di luar faktur. */
@@ -81,6 +79,9 @@ class IncomeVatDifferenceService
             if ($definition['source'] === 'invoice') {
                 $rows = $invoices->get($key, collect());
                 [$amount, $count] = [-(float) $rows->sum('amount'), $rows->count()];
+            } elseif ($definition['source'] === 'return') {
+                $rows = $this->returnRows($start, $end);
+                [$amount, $count] = [(float) $rows->sum('amount'), $rows->count()];
             } else {
                 $query = $this->ledgerLines($key, $start, $end);
                 $amount = -$this->net(clone $query);
@@ -118,20 +119,17 @@ class IncomeVatDifferenceService
         [$start, $end, $key] = [(string) $filters['start_date'], (string) $filters['end_date'], (string) $filters['line']];
         $definition = $this->definitions($this->isTaxableCompany())[$key];
 
-        $rows = $definition['source'] === 'invoice'
-            ? $this->invoices($start, $end)->where('line', $key)->map(fn (array $row): array => [
+        $rows = match ($definition['source']) {
+            'invoice' => $this->invoices($start, $end)->where('line', $key)->map(fn (array $row): array => [
                 'type' => 'invoice', 'id' => $row['id'], 'number' => $row['number'], 'date' => $row['date'],
                 'description' => $row['customer_name'], 'untaxed_reason' => $row['untaxed_reason'], 'amount' => round(-$row['amount'], 2) + 0.0,
-            ])
-            : $this->ledgerLines($key, $start, $end)
-                ->groupBy('je.id', 'je.journal_number', 'je.source_number', 'je.journal_date', 'je.description')
-                ->orderBy('je.journal_date')->orderBy('je.id')
-                ->selectRaw('je.id, je.journal_number, je.source_number, je.journal_date, je.description, SUM(jel.debit) - SUM(jel.credit) as amount')
-                ->get()
-                ->map(fn (object $row): array => [
-                    'type' => 'journal', 'id' => (int) $row->id, 'number' => (string) ($row->source_number ?? $row->journal_number), 'date' => substr((string) $row->journal_date, 0, 10),
-                    'description' => $row->description, 'untaxed_reason' => null, 'amount' => round((float) $row->amount, 2) + 0.0,
-                ]);
+            ]),
+            'return' => $this->returnRows($start, $end),
+            default => $this->journalRows($key, $start, $end)->map(fn (object $row): array => [
+                'type' => 'journal', 'id' => (int) $row->id, 'number' => (string) ($row->source_number ?? $row->journal_number), 'date' => substr((string) $row->journal_date, 0, 10),
+                'description' => $row->description, 'untaxed_reason' => null, 'amount' => round((float) $row->amount, 2) + 0.0,
+            ]),
+        };
         $rows = $rows->values()->all();
 
         return ['line' => $key, 'label' => $definition['label'], 'rows' => $rows, 'total' => round(array_sum(array_column($rows, 'amount')), 2) + 0.0];
@@ -149,13 +147,12 @@ class IncomeVatDifferenceService
         return [
             self::OTHER_INCOME => $line('ledger', 'Pendapatan di luar faktur', $isTaxableCompany, 'Dicatat lewat jurnal atau penerimaan kas, misalnya bunga bank. Lihat isinya: penjualan yang kena PPN sebaiknya dibuat lewat faktur supaya PPN-nya ikut dihitung.'),
             self::POS => $line('ledger', 'Penjualan Kasir', $isTaxableCompany, 'Rekap Kasir masuk ke pendapatan, tetapi tidak masuk ke laporan PPN Keluaran. Bila Kasir memungut PPN, PPN itu perlu ditambahkan sendiri saat lapor.'),
-            self::RETURNS => $line('ledger', 'Retur penjualan', false, 'Retur mengurangi pendapatan, tetapi laporan PPN Keluaran di Finlite masih menampilkan faktur sebesar nilai awalnya. Saat lapor PPN, retur biasanya dikurangkan lewat nota retur.'),
+            self::RETURNS => $line('return', 'Retur yang tidak mengurangi dasar PPN', false, 'Barang yang diretur berasal dari faktur tanpa PPN atau LPG 3 kg, jadi pendapatannya berkurang lebih banyak daripada dasar PPN-nya. Bisa juga karena akun Retur Penjualan bertipe beban. Retur barang kena PPN biasa sudah mengurangi keduanya dan tidak tampil di sini.'),
             self::SETTLEMENT_DISCOUNT => $line('ledger', 'Diskon saat pelunasan', false, 'Potongan yang diberikan waktu pelanggan membayar mengurangi pendapatan, tetapi tidak mengubah PPN di fakturnya.'),
             self::UNTAXED_WITH_REASON => $line('invoice', 'Faktur tanpa PPN, alasan sudah diisi', false, 'Tidak masuk laporan PPN Keluaran. Alasan yang tertulis membantu menjelaskan selisih ini bila ditanya.'),
             self::UNTAXED_WITHOUT_REASON => $line('invoice', $isTaxableCompany ? 'Faktur tanpa PPN, belum ada alasan' : 'Faktur tanpa PPN', $isTaxableCompany, $isTaxableCompany
                 ? 'Bila barang atau jasanya kena PPN, kantor pajak bisa menagih PPN-nya ditambah denda 1% dari nilai jual. Bila memang tidak kena PPN, isi alasannya supaya mudah dijelaskan.'
                 : 'Perusahaan ini bukan PKP, jadi penjualan tanpa PPN memang seharusnya begitu.'),
-            self::RETURNED_INVOICES => $line('invoice', 'Faktur kena PPN yang diretur seluruhnya', false, 'Pendapatannya tercatat lalu dibalik oleh retur, dan fakturnya tidak lagi tampil di laporan PPN Keluaran.'),
             self::LPG_MARGIN => $line('invoice', 'LPG 3 kg: PPN hanya dari selisih harga', false, 'Dasar PPN LPG 3 kg hanya selisih harga jual di atas HJE (harga jual eceran yang ditetapkan pemerintah), bukan seluruh harga jual.'),
             self::UNTAXED_GOODS => $line('invoice', 'Barang tanpa PPN di dalam faktur kena PPN', $isTaxableCompany, 'Pajak% baris barangnya 0, jadi nilainya tidak masuk dasar PPN. Pastikan barang itu memang tidak kena PPN.'),
         ];
@@ -173,7 +170,10 @@ class IncomeVatDifferenceService
             ->whereDate('deposit_date', '>=', $start)->whereDate('deposit_date', '<=', $end)->sum('amount');
         $discount = (float) $this->invoiceQuery($start, $end)->sum(DB::raw('si.subtotal_before_discount - si.subtotal_after_discount'));
 
+        $returned = (float) $this->outputVat->taxedReturns(['start_date' => $start, 'end_date' => $end])->sum('dpp');
+
         return array_values(array_filter([
+            ['key' => 'taxed_returns', 'label' => 'Retur yang mengurangi dasar PPN', 'amount' => round($returned, 2), 'explanation' => 'Sudah dikurangkan di atas. Retur mengurangi PPN di bulan barang dikembalikan, asalkan pembeli membuat nota retur di Coretax. Cocokkan sebelum lapor.'],
             ['key' => 'customer_deposits', 'label' => 'Uang muka pelanggan diterima di periode ini', 'amount' => round($deposits, 2), 'explanation' => 'Untuk penjualan yang kena PPN, faktur pajak dibuat saat uang muka diterima, bukan menunggu barang dikirim. Finlite menghitung PPN saat faktur dibuat, jadi bulan lapornya bisa berbeda.'],
             ['key' => 'invoice_discount', 'label' => 'Diskon di faktur', 'amount' => round($discount, 2), 'explanation' => 'Sudah mengurangi dasar PPN. Bila perusahaan memakai PPh final UMKM 0,5%, omzetnya dihitung sebelum diskon, jadi angka omzet PPh lebih besar.'],
         ], fn (array $note): bool => $note['amount'] > 0));
@@ -192,14 +192,12 @@ class IncomeVatDifferenceService
             ->leftJoin('contacts as c', 'c.id', '=', 'si.customer_id')
             ->leftJoinSub($marginInvoices, 'm', 'm.sales_invoice_id', '=', 'si.id')
             ->orderBy('si.invoice_date')->orderBy('si.id')
-            ->get(['si.id', 'si.invoice_number', 'si.invoice_date', 'si.status', 'si.is_taxable', 'si.tax_total', 'si.tax_base_total', 'si.subtotal_after_discount', 'si.untaxed_reason', 'c.name as customer_name', 'm.sales_invoice_id as margin_id'])
+            ->get(['si.id', 'si.invoice_number', 'si.invoice_date', 'si.is_taxable', 'si.tax_total', 'si.tax_base_total', 'si.subtotal_after_discount', 'si.untaxed_reason', 'c.name as customer_name', 'm.sales_invoice_id as margin_id'])
             ->map(function (object $invoice): ?array {
                 $net = (float) $invoice->subtotal_after_discount;
                 $amount = $net;
                 if (! $invoice->is_taxable && (float) $invoice->tax_total <= 0) {
                     $line = $invoice->untaxed_reason !== null ? self::UNTAXED_WITH_REASON : self::UNTAXED_WITHOUT_REASON;
-                } elseif (! in_array($invoice->status, OutputVatReportService::POSTED_STATUSES, true)) {
-                    $line = self::RETURNED_INVOICES;
                 } else {
                     $line = $invoice->margin_id !== null ? self::LPG_MARGIN : self::UNTAXED_GOODS;
                     $amount = $invoice->tax_base_total === null ? 0.0 : $net - (float) $invoice->tax_base_total;
@@ -217,8 +215,41 @@ class IncomeVatDifferenceService
     private function invoiceQuery(string $start, string $end): Builder
     {
         return DB::connection('tenant')->table('sales_invoices as si')
-            ->whereIn('si.status', [...OutputVatReportService::POSTED_STATUSES, 'returned'])
+            ->whereIn('si.status', OutputVatReportService::POSTED_STATUSES)
             ->whereDate('si.invoice_date', '>=', $start)->whereDate('si.invoice_date', '<=', $end);
+    }
+
+    /** @return Collection<int,object> */
+    private function journalRows(string $key, string $start, string $end): Collection
+    {
+        return $this->ledgerLines($key, $start, $end)
+            ->groupBy('je.id', 'je.journal_number', 'je.source_number', 'je.journal_date', 'je.description')
+            ->orderBy('je.journal_date')->orderBy('je.id')
+            ->selectRaw('je.id, je.journal_number, je.source_number, je.journal_date, je.description, SUM(jel.debit) - SUM(jel.credit) as amount')
+            ->get();
+    }
+
+    /**
+     * Retur yang mengurangi pendapatan dan dasar PPN dengan jumlah berbeda; yang sama besar tidak ikut.
+     *
+     * @return Collection<int,array<string,mixed>>
+     */
+    private function returnRows(string $start, string $end): Collection
+    {
+        $journals = $this->journalRows(self::RETURNS, $start, $end)->keyBy('id');
+        $taxed = $this->outputVat->taxedReturns(['start_date' => $start, 'end_date' => $end])->keyBy('journal_entry_id');
+
+        return $journals->keys()->merge($taxed->keys())->unique()->map(function (int $journalId) use ($journals, $taxed): array {
+            [$journal, $return] = [$journals->get($journalId), $taxed->get($journalId)];
+
+            return [
+                'type' => 'journal', 'id' => $journalId,
+                'number' => (string) ($return->return_number ?? $journal->source_number ?? $journal->journal_number),
+                'date' => substr((string) ($return->return_date ?? $journal->journal_date), 0, 10),
+                'description' => $return->customer_name ?? $journal->description ?? null, 'untaxed_reason' => null,
+                'amount' => round((float) ($journal->amount ?? 0) - (float) ($return->dpp ?? 0), 2) + 0.0,
+            ];
+        })->filter(fn (array $row): bool => $row['amount'] !== 0.0)->sortBy([['date', 'asc'], ['id', 'asc']])->values();
     }
 
     private function ledgerLines(string $key, string $start, string $end): Builder

@@ -53,15 +53,17 @@ class IncomeVatDifferenceTest extends SalesTestCase
 
         // Kena PPN, diskon 10%, lalu separuhnya diretur.
         $taxed = $this->invoice(['is_taxable' => true], [[1000000, 2, null, 0, 10]]);
-        $this->invoice(['is_taxable' => true], [[14000, 100, $lpg]]);
+        $gas = $this->invoice(['is_taxable' => true], [[14000, 100, $lpg]]);
         $this->invoice(['untaxed_reason' => 'Buku pelajaran, PPN dibebaskan'], [[300000, 1]]);
-        $plain = $this->invoice([], [[200000, 1]]);
+        $plain = $this->invoice([], [[200000, 2]]);
         // Manual: satu barang 11%, satu barang tanpa PPN.
         $this->invoice([], [[100000, 1, null, 11], [50000, 1]]);
-        // Kena PPN lalu diretur seluruhnya: hilang dari laporan PPN Keluaran.
+        // Kena PPN lalu diretur seluruhnya: pendapatan dan dasar PPN sama-sama kembali nol.
         $returned = $this->invoice(['is_taxable' => true], [[400000, 1]]);
         $this->returnInvoice($taxed, 1);
         $this->returnInvoice($returned, 1);
+        $this->returnInvoice($plain, 1);
+        $this->returnInvoice($gas, 40);
         $this->journal('cash_receipt', [['cash', 25000, 0], ['interest', 0, 25000]]);
         $this->journal('pos_shift', [['cash', 90000, 0], ['discount', 10000, 0], ['revenue', 0, 100000]]);
         $this->journal('sales_receipt', [['cash', 95000, 0], ['discount', 5000, 0], ['ar', 0, 100000]]);
@@ -71,15 +73,16 @@ class IncomeVatDifferenceTest extends SalesTestCase
         $lines = collect($report['lines'])->pluck('amount', 'key')->all();
         $lpgRevenue = 1400000 - 1360; // PPN 1,1/101,1 dari 125.000, dikeluarkan dari harga
         $this->assertEquals([
-            'other_income' => -25000, 'pos_sales' => -90000, 'sales_returns' => 900000 + 400000, 'settlement_discount' => 5000,
-            'untaxed_with_reason' => -300000, 'untaxed_without_reason' => -200000, 'returned_invoices' => -400000,
+            // Retur 1 barang tanpa PPN dan 40 tabung (PPN 544); retur barang kena PPN biasa tidak menimbulkan selisih.
+            'other_income' => -25000, 'pos_sales' => -90000, 'sales_returns' => 200000 + (560000 - 544 - 50000), 'settlement_discount' => 5000,
+            'untaxed_with_reason' => -300000, 'untaxed_without_reason' => -400000,
             'lpg_margin' => -($lpgRevenue - 125000), 'untaxed_goods' => -50000,
         ], $lines);
-        $this->assertEquals(1800000 + 125000 + 100000, $report['vat_base']);
+        $this->assertEquals(900000 + 75000 + 100000, $report['vat_base']);
         $this->assertEquals($report['vat_base'], round($report['revenue'] + array_sum($lines), 2));
         $this->assertEquals(0.0, $report['unexplained']);
         $this->assertEquals(round($report['revenue'] - $report['vat_base'], 2), $report['difference']);
-        $this->assertEquals([['invoice_discount', 200000]], array_map(fn (array $n): array => [$n['key'], $n['amount']], $report['notes']));
+        $this->assertEquals([['taxed_returns', 900000 + 400000 + 50000], ['invoice_discount', 200000]], array_map(fn (array $n): array => [$n['key'], $n['amount']], $report['notes']));
 
         $profitLoss = $this->getJson('/api/reports/profit-loss'.self::PERIOD, $this->ctx['headers'])->assertOk()->json('data.totals.total_revenue');
         $this->assertEquals((float) $profitLoss, $report['revenue']);
