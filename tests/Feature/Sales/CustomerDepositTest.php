@@ -155,7 +155,7 @@ class CustomerDepositTest extends SalesTestCase
         $deposit = $this->postJson('/api/sales/customer-deposits', $this->depositPayload($cash), $ctx['headers'])->assertStatus(201)->json('data');
         $this->patchJson('/api/sales/customer-deposits/'.$deposit['id'].'/post', [], $ctx['headers'])->assertStatus(200);
 
-        $this->patchJson('/api/sales/customer-deposits/'.$deposit['id'].'/refund', ['amount' => 100, 'reason' => 'Refund'], $ctx['headers'])
+        $this->patchJson('/api/sales/customer-deposits/'.$deposit['id'].'/refund', ['amount' => 100, 'refund_date' => '2026-05-25', 'reason' => 'Refund'], $ctx['headers'])
             ->assertStatus(200)
             ->assertJsonPath('data.status', 'refunded');
 

@@ -112,8 +112,8 @@ class SimultaneousDocumentActionTest extends PurchaseTestCase
         $this->assertRejected(fn () => $service->post($second));
 
         [$first, $second] = $this->twoCopies(VendorDeposit::class, $id);
-        $service->refund($first, 100, 'Batal');
-        $this->assertRejected(fn () => $service->refund($second, 100, 'Batal'));
+        $service->refund($first, 100, '2026-05-20');
+        $this->assertRejected(fn () => $service->refund($second, 100, '2026-05-20'));
         $this->assertSame(0.0, (float) $first->refresh()->remaining_amount);
     }
 

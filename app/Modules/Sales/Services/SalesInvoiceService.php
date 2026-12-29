@@ -551,8 +551,6 @@ class SalesInvoiceService
         }
 
         $remainingToApply = (float) $invoice->applied_down_payment_amount;
-        $journal = $this->createDepositAllocationJournal($invoice, $remainingToApply);
-
         $deposits = CustomerDeposit::query()
             ->where('sales_order_id', $invoice->sales_order_id)
             ->whereIn('status', ['posted', 'partially_allocated'])
@@ -561,16 +559,30 @@ class SalesInvoiceService
             ->lockForUpdate()
             ->get();
 
+        $used = [];
+        $allocationDate = $invoice->invoice_date->toDateString();
         foreach ($deposits as $deposit) {
             if ($remainingToApply <= 0) {
                 break;
             }
-
             $amount = min($remainingToApply, (float) $deposit->remaining_amount);
+            $used[] = [$deposit, $amount];
+            // Uang muka yang diterima setelah tanggal faktur baru bisa dipakai pada tanggal diterimanya.
+            $allocationDate = max($allocationDate, $deposit->deposit_date->toDateString());
+            $remainingToApply -= $amount;
+        }
+
+        if ($remainingToApply > 0.0001) {
+            throw ApiException::make('CUSTOMER_DEPOSIT_INSUFFICIENT', 'Available customer deposit is insufficient.', 422);
+        }
+
+        $journal = $this->createDepositAllocationJournal($invoice, (float) $invoice->applied_down_payment_amount, $allocationDate);
+
+        foreach ($used as [$deposit, $amount]) {
             CustomerDepositAllocation::query()->create([
                 'customer_deposit_id' => $deposit->id,
                 'sales_invoice_id' => $invoice->id,
-                'allocation_date' => $invoice->invoice_date,
+                'allocation_date' => $allocationDate,
                 'allocated_amount' => $amount,
                 'journal_entry_id' => $journal->id,
                 'status' => 'posted',
@@ -581,11 +593,6 @@ class SalesInvoiceService
             $deposit->remaining_amount = (float) $deposit->remaining_amount - $amount;
             $deposit->status = $deposit->remaining_amount <= 0 ? 'fully_allocated' : 'partially_allocated';
             $deposit->save();
-            $remainingToApply -= $amount;
-        }
-
-        if ($remainingToApply > 0.0001) {
-            throw ApiException::make('CUSTOMER_DEPOSIT_INSUFFICIENT', 'Available customer deposit is insufficient.', 422);
         }
 
         return $journal;
@@ -749,11 +756,11 @@ class SalesInvoiceService
         return $grouped;
     }
 
-    private function createDepositAllocationJournal(SalesInvoice $invoice, float $amount): JournalEntry
+    private function createDepositAllocationJournal(SalesInvoice $invoice, float $amount, string $date): JournalEntry
     {
         $deposit = $this->requiredMapping('sales.customer_deposit');
         $ar = $this->accountResolver->resolveInvoiceReceivableAccountId($invoice);
-        $journal = $this->createJournal($invoice, 'Apply customer deposit '.$invoice->invoice_number);
+        $journal = $this->createJournal($invoice, 'Apply customer deposit '.$invoice->invoice_number, $date);
         $journal->lines()->createMany([
             ['account_id' => $deposit, 'description' => 'Customer Deposit', 'debit' => $amount, 'credit' => 0, 'line_order' => 1],
             ['account_id' => $ar, 'description' => 'Accounts Receivable', 'debit' => 0, 'credit' => $amount, 'line_order' => 2],
@@ -762,16 +769,17 @@ class SalesInvoiceService
         return $journal->refresh();
     }
 
-    private function createJournal(SalesInvoice $invoice, string $description): JournalEntry
+    private function createJournal(SalesInvoice $invoice, string $description, ?string $date = null): JournalEntry
     {
+        $date ??= $invoice->invoice_date->toDateString();
         $company = $this->tenantContext->company();
         if (! $company) {
             throw ApiException::make('COMPANY_NOT_FOUND', 'Company context not resolved.', 422);
         }
 
         return JournalEntry::query()->create([
-            'journal_number' => $this->documentNumberService->generate($company, DocumentType::JOURNAL_ENTRY, (string) $invoice->invoice_date),
-            'journal_date' => $invoice->invoice_date,
+            'journal_number' => $this->documentNumberService->generate($company, DocumentType::JOURNAL_ENTRY, $date),
+            'journal_date' => $date,
             'description' => $description,
             'status' => 'posted',
             'revision_no' => 1,
@@ -868,7 +876,7 @@ class SalesInvoiceService
             if ($deposit) {
                 $deposit->allocated_amount = max(0, (float) $deposit->allocated_amount - (float) $allocation->allocated_amount);
                 $deposit->remaining_amount = (float) $deposit->remaining_amount + (float) $allocation->allocated_amount;
-                $deposit->status = 'posted';
+                $deposit->status = $deposit->statusFromBalance();
                 $deposit->save();
             }
             $this->voidEffectService->voidJournalById((int) $allocation->journal_entry_id, $reason);

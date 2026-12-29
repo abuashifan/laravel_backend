@@ -99,6 +99,8 @@ Route::middleware(['auth:sanctum', 'company.access'])->prefix('sales')->group(fu
     Route::patch('/customer-deposits/{id}', [CustomerDepositController::class, 'update'])->middleware('permission:sales.deposits.edit');
     Route::delete('/customer-deposits/{id}', [CustomerDepositController::class, 'destroy'])->middleware('permission:sales.deposits.delete');
     Route::patch('/customer-deposits/{id}/refund', [CustomerDepositController::class, 'refund'])->middleware('permission:sales.deposits.refund');
+    Route::patch('/customer-deposits/{id}/refunds/{refundId}/void', [CustomerDepositController::class, 'voidRefund'])->middleware('permission:sales.deposits.refund');
+    Route::patch('/customer-deposits/{id}/allocations/{allocationId}/void', [CustomerDepositController::class, 'voidAllocation'])->middleware('permission:sales.deposits.approve');
     Route::post('/customer-deposits/{id}/allocate-to-invoice/{invoiceId}', [CustomerDepositController::class, 'allocateToInvoice'])->middleware('permission:sales.deposits.approve');
 
     Route::get('/receipts', [SalesReceiptController::class, 'index'])->middleware('permission:sales.receipts.view');
