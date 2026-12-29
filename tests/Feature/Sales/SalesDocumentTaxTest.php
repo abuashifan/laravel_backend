@@ -170,7 +170,25 @@ class SalesDocumentTaxTest extends SalesTestCase
         $products = $this->getJson('/api/settings/taxes', $this->ctx['headers'])->assertOk()->json('data.products');
         $this->assertSame([$lpg], array_column($products, 'id'));
         $this->assertSame('2026-06-01', $products[0]['reference_prices'][0]['effective_from']);
-        $this->patchJson('/api/settings/taxes/'.$products[0]['tax_id'], ['is_default' => true], $this->ctx['headers'])->assertStatus(422)->assertJsonPath('code', 'MARGIN_TAX_CANNOT_BE_DEFAULT');
+    }
+
+    /** Barang biasa, barang mewah, dan LPG 3 kg di satu faktur: masing-masing memakai jenis PPN produknya. */
+    public function test_each_product_brings_its_own_kind_of_tax_to_one_invoice(): void
+    {
+        $product = fn (string $code, ?int $taxId): int => (int) $this->postJson('/api/master-data/products', [
+            'product_name' => $code, 'product_code' => $code, 'product_type' => 'non_inventory', 'tax_id' => $taxId,
+        ], $this->ctx['headers'])->assertCreated()->json('data.id');
+        $line = fn (int $id, float $price): array => ['product_id' => $id, 'description' => 'x', 'quantity' => 1, 'unit_price' => $price, 'tax_id' => $this->ppn];
+
+        $id = $this->invoice(['is_taxable' => true], [], '2026-05-20');
+        $this->patchJson('/api/sales/invoices/'.$id, ['customer_id' => $this->customer, 'invoice_date' => '2026-05-20', 'due_date' => '2026-05-20', 'is_taxable' => true, 'lines' => [
+            $line($product('BIASA', null), 100000), $line($product('MEWAH', (int) Tax::query()->where('name', 'PPN Barang Mewah')->value('id')), 100000), $line($this->lpg(), 14000),
+        ]], $this->ctx['headers'])->assertOk();
+
+        $invoice = SalesInvoice::query()->with('lines')->findOrFail($id);
+        $this->assertEquals([11.0, 12.0, 1.1], $invoice->lines->map(fn ($l) => (float) $l->tax_rate)->all());
+        // 11.000 + 12.000 + 1,1/101,1 dari (14.000 - 12.750); PPN LPG sudah di dalam harganya.
+        $this->assertEquals([23013.0, 237000.0], [(float) $invoice->tax_total, (float) $invoice->grand_total]);
     }
 
     private function lpg(): int

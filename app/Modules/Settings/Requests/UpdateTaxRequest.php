@@ -10,7 +10,6 @@ class UpdateTaxRequest extends StoreTaxRequest
     {
         return [
             'name' => ['sometimes', 'string', 'max:100', Rule::unique('tenant.taxes', 'name')->ignore((int) $this->route('id'))],
-            'is_default' => ['sometimes', 'boolean'],
             'is_active' => ['sometimes', 'boolean'],
         ];
     }

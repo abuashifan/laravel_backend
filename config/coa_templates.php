@@ -68,7 +68,6 @@ return [
         'gas_agent' => [
             'label' => 'Agen Gas',
             'description' => 'COA standar untuk bisnis distribusi gas LPG',
-            'enables_margin_tax' => true,
             'modules' => ['sales_enabled' => true, 'purchase_enabled' => true, 'cash_bank_enabled' => true, 'inventory_enabled' => true, 'warehouse_enabled' => false, 'fixed_asset_enabled' => true, 'reports_enabled' => true],
             'accounts' => [
                 ['code' => '1', 'name' => 'AKTIVA LANCAR', 'type' => 'asset', 'parent_code' => null],
