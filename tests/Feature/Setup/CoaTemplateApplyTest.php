@@ -10,6 +10,7 @@ use App\Modules\MasterData\Models\AccountMapping;
 use App\Modules\MasterData\Models\ChartOfAccount;
 use App\Modules\MasterData\Models\Unit;
 use App\Modules\MasterData\Models\Warehouse;
+use App\Modules\Settings\Models\Tax;
 use App\Shared\Models\CompanyModuleSetting;
 use Tests\Feature\Journal\JournalTestCase;
 
@@ -55,6 +56,7 @@ class CoaTemplateApplyTest extends JournalTestCase
         $kas = ChartOfAccount::query()->where('account_code', '1100')->firstOrFail();
         $this->assertTrue((bool) $kas->is_system_default);
         $this->assertSame('gas_agent', $kas->metadata['template_id'] ?? null);
+        $this->assertTrue((bool) Tax::query()->where('method', Tax::METHOD_MARGIN)->value('is_active'));
 
         $persediaanGas = ChartOfAccount::query()->where('account_code', '1131')->firstOrFail();
         $persediaanHeader = ChartOfAccount::query()->where('account_code', '1130')->firstOrFail();

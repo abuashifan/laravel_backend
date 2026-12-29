@@ -213,6 +213,7 @@ class DirectVendorBillStockTest extends TenantTestCase
 
     public function test_direct_vendor_bill_with_tax_creates_correct_journal_including_tax_input(): void
     {
+        $this->patchJson('/api/settings/company/modules', ['tax_enabled' => true], $this->headers)->assertOk();
         $vendor = $this->createVendor();
         $product = $this->createProduct('H6-STOCK-TAX', true);
 

@@ -62,6 +62,16 @@ class PurchaseCalculationService
             : 0.0;
         $grandTotal = $this->round($subtotalAfterDiscount + $taxTotal, $precision);
 
+        // PPN yang tidak bisa dikreditkan menjadi bagian nilai barang: stok, jurnal, dan retur membaca nilai baris.
+        $calculatedLines = array_map(fn (array $line): array => $this->withTaxInCost($line, $precision), $calculatedLines);
+        $creditableTaxTotal = $lineTaxBase > 0
+            ? $this->round($this->sum($calculatedLines, 'tax_amount', $precision) * ($subtotalAfterDiscount / $lineTaxBase), $precision)
+            : 0.0;
+        $nonCreditableTaxTotal = $this->round($taxTotal - $creditableTaxTotal, $precision);
+        $taxTotal = $creditableTaxTotal;
+        $subtotalAfterDiscount = $this->round($subtotalAfterDiscount + $nonCreditableTaxTotal, $precision);
+        $subtotalBeforeDiscount = $this->round($subtotalBeforeDiscount + $nonCreditableTaxTotal, $precision);
+
         return [
             'lines' => $calculatedLines,
             'subtotal_before_discount' => $subtotalBeforeDiscount,
@@ -71,8 +81,24 @@ class PurchaseCalculationService
             'header_discount_amount' => $headerDiscountAmount,
             'subtotal_after_discount' => $subtotalAfterDiscount,
             'tax_total' => $taxTotal,
+            'non_creditable_tax_total' => $nonCreditableTaxTotal,
             'grand_total' => $grandTotal,
         ];
+    }
+
+    private function withTaxInCost(array $line, int $precision): array
+    {
+        $isCreditable = $line['tax_is_creditable'] ?? true;
+        unset($line['tax_is_creditable']);
+        $tax = $isCreditable ? 0.0 : (float) $line['tax_amount'];
+        $line['non_creditable_tax_amount'] = $tax;
+        if ($tax > 0) {
+            $line['gross_amount'] = $this->round((float) $line['gross_amount'] + $tax, $precision);
+            $line['subtotal_after_discount'] = $this->round((float) $line['subtotal_after_discount'] + $tax, $precision);
+            $line['tax_amount'] = 0.0;
+        }
+
+        return $line;
     }
 
     public function calculateDiscountAmount(

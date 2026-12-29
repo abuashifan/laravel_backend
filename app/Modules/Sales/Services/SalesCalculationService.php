@@ -48,6 +48,7 @@ class SalesCalculationService
         $subtotalBeforeDiscount = $this->sum($calculatedLines, 'gross_amount', $precision);
         $lineDiscountTotal = $this->sum($calculatedLines, 'discount_amount', $precision);
         $subtotalAfterLineDiscount = $this->round($subtotalBeforeDiscount - $lineDiscountTotal, $precision);
+        // Baris yang PPN-nya sudah termasuk di harga dihitung terakhir, karena diskon dokumen ikut mengurangi selisihnya.
         $headerDiscountAmount = $this->calculateDiscountAmount(
             $header['header_discount_type'] ?? null,
             $header['header_discount_value'] ?? null,
@@ -55,12 +56,26 @@ class SalesCalculationService
             $precision
         );
         $subtotalAfterDiscount = $this->round($subtotalAfterLineDiscount - $headerDiscountAmount, $precision);
-        $lineTaxBase = $this->sum($calculatedLines, 'subtotal_after_discount', $precision);
-        $lineTaxTotal = $this->sum($calculatedLines, 'tax_amount', $precision);
-        $taxTotal = $lineTaxBase > 0
-            ? $this->round($lineTaxTotal * ($subtotalAfterDiscount / $lineTaxBase), $precision)
-            : 0.0;
+        $isMargin = fn (array $line): bool => isset($line['tax_reference_price']);
+        $discountFactor = $subtotalAfterLineDiscount > 0 ? $subtotalAfterDiscount / $subtotalAfterLineDiscount : 0.0;
+        $percentLines = array_filter($calculatedLines, fn (array $line): bool => ! $isMargin($line));
+        $taxTotal = $this->round($this->sum($percentLines, 'tax_amount', $precision) * $discountFactor, $precision);
         $grandTotal = $this->round($subtotalAfterDiscount + $taxTotal, $precision);
+        $taxBaseTotal = null;
+        if (count($percentLines) < count($calculatedLines)) {
+            $calculatedLines = array_map(fn (array $line): array => $isMargin($line)
+                ? $this->withMarginTax($line, $discountFactor, $precision)
+                : $line, $calculatedLines);
+            $marginLines = array_filter($calculatedLines, $isMargin);
+            $marginTax = $this->sum($marginLines, 'tax_amount', $precision);
+            $taxTotal = $this->round($taxTotal + $marginTax, $precision);
+            $subtotalAfterDiscount = $this->round($subtotalAfterDiscount - $marginTax, $precision);
+            $subtotalBeforeDiscount = $this->round($subtotalBeforeDiscount - $marginTax, $precision);
+            $taxBaseTotal = $this->round(
+                $this->sum($percentLines, 'subtotal_after_discount', $precision) * $discountFactor + $this->sum($marginLines, 'tax_base_amount', $precision),
+                $precision
+            );
+        }
 
         return [
             'lines' => $calculatedLines,
@@ -71,8 +86,30 @@ class SalesCalculationService
             'header_discount_amount' => $headerDiscountAmount,
             'subtotal_after_discount' => $subtotalAfterDiscount,
             'tax_total' => $taxTotal,
+            'tax_base_total' => $taxBaseTotal,
             'grand_total' => $grandTotal,
         ];
+    }
+
+    /**
+     * PPN dari selisih harga jual di atas harga acuan, sudah termasuk di dalam harga (LPG 3 kg, PMK 62/2022
+     * Pasal 6): tarif/(100+tarif), dibulatkan ke bawah seperti contoh di lampirannya. Yang dibayar pelanggan
+     * tidak berubah; PPN dikeluarkan dari nilai penjualan sehingga subtotal + PPN = total baris.
+     */
+    private function withMarginTax(array $line, float $discountFactor, int $precision): array
+    {
+        $payable = (float) $line['subtotal_after_discount'];
+        $rate = (float) ($line['tax_rate'] ?? 0);
+        $base = max(0.0, $this->round($payable * $discountFactor - (float) $line['quantity'] * (float) $line['tax_reference_price'], $precision));
+        $tax = floor(round($base * $rate / (100 + $rate), 6));
+
+        return array_merge($line, [
+            'gross_amount' => $this->round((float) $line['gross_amount'] - $tax, $precision),
+            'subtotal_after_discount' => $this->round($payable - $tax, $precision),
+            'tax_amount' => $tax,
+            'tax_base_amount' => $base,
+            'line_total' => $payable,
+        ]);
     }
 
     public function calculateDiscountAmount(

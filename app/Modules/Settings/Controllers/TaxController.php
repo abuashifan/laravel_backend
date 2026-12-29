@@ -39,6 +39,7 @@ class TaxController extends Controller
         return $this->successResponse([
             'is_taxable_company' => (bool) $this->settings->getOrCreateModuleSetting($company)->tax_enabled,
             'taxes' => $this->service->list(),
+            'products' => $this->service->productTaxes(),
         ], 'Taxes retrieved successfully');
     }
 
