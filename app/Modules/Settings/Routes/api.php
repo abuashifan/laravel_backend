@@ -1,6 +1,7 @@
 <?php
 
 use App\Modules\Settings\Controllers\CompanySettingController;
+use App\Modules\Settings\Controllers\TaxController;
 use Illuminate\Support\Facades\Route;
 
 Route::middleware(['auth:sanctum', 'company.access'])->group(function () {
@@ -18,4 +19,13 @@ Route::middleware(['auth:sanctum', 'company.access'])->group(function () {
         ->middleware('permission:settings.company.edit');
     Route::patch('/settings/company/transaction-defaults', [CompanySettingController::class, 'updateTransactionDefaults'])
         ->middleware('permission:settings.transactions.edit');
+
+    // Tarif PPN dibaca oleh form transaksi, jadi tidak menuntut izin melihat pengaturan.
+    Route::get('/settings/taxes', [TaxController::class, 'index']);
+    Route::middleware('permission:settings.company.edit')->group(function () {
+        Route::post('/settings/taxes', [TaxController::class, 'store']);
+        Route::patch('/settings/taxes/{id}', [TaxController::class, 'update'])->whereNumber('id');
+        Route::post('/settings/taxes/{id}/rates', [TaxController::class, 'storeRate'])->whereNumber('id');
+        Route::delete('/settings/taxes/{id}/rates/{rateId}', [TaxController::class, 'destroyRate'])->whereNumber(['id', 'rateId']);
+    });
 });

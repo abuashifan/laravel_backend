@@ -7,6 +7,7 @@ use App\Modules\Purchase\Models\PurchaseOrder;
 use App\Modules\Purchase\Models\PurchaseRequest;
 use App\Modules\Purchase\Models\VendorBill;
 use App\Modules\Purchase\Services\Concerns\HandlesPurchaseDocuments;
+use App\Modules\Settings\Services\TaxService;
 use App\Shared\Api\AppliesListQuery;
 use App\Shared\Audit\AuditLogService;
 use App\Shared\DocumentNumbering\DocumentNumberService;
@@ -133,6 +134,7 @@ class PurchaseOrderService
             $lines = $this->normalizePurchaseLines((array) $data['lines'], fn (array $line): array => [
                 'purchase_request_line_id' => $line['purchase_request_line_id'] ?? null,
             ]);
+            $lines = app(TaxService::class)->applyToLines($lines, (bool) ($data['is_taxable'] ?? false), $data['order_date']);
             $totals = $this->calculationService->calculateDocument($lines, $data);
             $headerTotals = $totals;
             unset($headerTotals['lines']);
@@ -173,6 +175,7 @@ class PurchaseOrderService
             $lines = $this->normalizePurchaseLines((array) ($data['lines'] ?? $order->lines()->get()->toArray()), fn (array $line): array => [
                 'purchase_request_line_id' => $line['purchase_request_line_id'] ?? null,
             ]);
+            $lines = app(TaxService::class)->applyToLines($lines, (bool) ($data['is_taxable'] ?? $order->is_taxable), $data['order_date'] ?? $order->order_date);
             $totals = $this->calculationService->calculateDocument($lines, array_merge($order->toArray(), $data));
             $headerTotals = $totals;
             unset($headerTotals['lines']);

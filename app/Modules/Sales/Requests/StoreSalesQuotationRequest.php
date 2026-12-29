@@ -47,6 +47,7 @@ class StoreSalesQuotationRequest extends FormRequest
             'lines.*.unit_price' => ['required', 'numeric', 'min:0'],
             'lines.*.discount_type' => ['nullable', 'in:percent,fixed_amount'],
             'lines.*.discount_value' => ['nullable', 'numeric', 'min:0'],
+            'lines.*.tax_id' => ['nullable', 'integer', 'exists:tenant.taxes,id'],
             'lines.*.tax_rate' => ['nullable', 'numeric', 'min:0'],
             'lines.*.warehouse_id' => ['nullable', 'integer'],
             'lines.*.department_id' => ['nullable', 'integer'],

@@ -68,6 +68,9 @@ class ModuleBoundariesTest extends TestCase
         // menyalin logika akunnya ke modul ini pasti lepas sinkron.
         'OpeningBalance → App\\Modules\\FixedAssets\\Services\\FixedAssetService',
         'Purchase → App\\Modules\\Settings\\Services\\CompanySettingService',
+        // Tarif PPN per tanggal hanya punya satu aturan, di Pengaturan. Dokumen penjualan dan
+        // pembelian memakainya langsung supaya persennya tidak dihitung dengan dua cara.
+        'Purchase → App\\Modules\\Settings\\Services\\TaxService',
         'Purchase → App\\Modules\\Inventory\\Services\\InventoryPurchaseIntegrationService',
         // Jembatan Gudang -> Accounting (Fase 4b Gudang): penerimaan Gudang dicatat sebagai
         // Goods Receipt lewat layanannya sendiri (nomor, status, jurnal interim), bukan menulis
@@ -81,6 +84,7 @@ class ModuleBoundariesTest extends TestCase
         'Reports → App\\Modules\\Sales\\Services\\ARSubsidiaryLedgerService',
         'Reports → App\\Modules\\Accounting\\Services\\FiscalYearService',
         'Sales → App\\Modules\\Settings\\Services\\CompanySettingService',
+        'Sales → App\\Modules\\Settings\\Services\\TaxService',
         'Sales → App\\Modules\\MasterData\\Services\\AccountMappingStorageService',
         'Sales → App\\Modules\\Inventory\\Services\\InventorySalesIntegrationService',
         'Setup → App\\Modules\\OpeningBalance\\Services\\OpeningBalanceService',
