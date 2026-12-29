@@ -4,6 +4,7 @@ namespace Tests\Feature\Imports;
 
 use App\Modules\FixedAssets\Models\FixedAsset;
 use App\Modules\FixedAssets\Models\FixedAssetCategory;
+use App\Modules\FixedAssets\Services\FixedAssetReportService;
 use App\Modules\Imports\Models\ImportBatch;
 use App\Modules\Imports\Models\ImportRow;
 use App\Modules\Journal\Models\JournalEntry;
@@ -63,6 +64,11 @@ class FixedAssetOpeningImportTest extends TestCase
         // aset warisan masuk dengan nilai buku sebesar harga perolehan penuh.
         $this->assertEqualsWithDelta(75000000, (float) $asset->accumulated_depreciation, 0.001);
         $this->assertEqualsWithDelta(175000000, (float) $asset->net_book_value, 0.001);
+
+        // Akumulasi bawaan harus ikut di Buku Aset, bukan hanya penyusutan yang diposting Finlite.
+        $row = app(FixedAssetReportService::class)->register('2026-12')[0];
+        $this->assertEqualsWithDelta(75000000, $row['accumulated_depreciation_until_period'], 0.001);
+        $this->assertEqualsWithDelta(175000000, $row['net_book_value_as_of_period'], 0.001);
 
         // Aturan tertulis: opening import membuat register saja, tanpa jurnal.
         $this->assertSame(0, JournalEntry::query()->count());

@@ -213,7 +213,7 @@ class FiscalYearClosingService
             $errors['fiscal_year'][] = 'Fiscal year is already closed.';
         }
 
-        if (FiscalYearClosing::query()->where('fiscal_year_id', $fy->id)->exists()) {
+        if (FiscalYearClosing::query()->where('fiscal_year_id', $fy->id)->whereNull('reopened_at')->exists()) {
             $errors['closing'][] = 'Fiscal year closing record already exists.';
         }
 
@@ -301,8 +301,10 @@ class FiscalYearClosingService
                 }
 
                 DB::connection('tenant')->transaction(function () use ($fy, $userId, $notes, $retained, $mapping) {
-                    FiscalYearClosing::query()->create([
-                        'fiscal_year_id' => (int) $fy->id,
+                    // Satu catatan per tahun; penutupan ulang setelah dibuka kembali memperbaruinya. Riwayatnya ada di audit log.
+                    FiscalYearClosing::query()->updateOrCreate(['fiscal_year_id' => (int) $fy->id], [
+                        'reopened_by_user_id' => null,
+                        'reopened_at' => null,
                         'closed_by_user_id' => $userId ? (int) $userId : null,
                         'retained_earnings_account_id' => $mapping?->account_id,
                         'retained_earnings_amount' => $retained,
@@ -387,11 +389,14 @@ class FiscalYearClosingService
                 'is_closed' => false,
                 'is_active' => true,
                 'reopened_at' => now(),
+                'closed_at' => null,
+                'closed_by' => null,
                 'locked_until' => null,
             ])->save();
 
             FiscalYearClosing::query()
                 ->where('fiscal_year_id', $fy->id)
+                ->whereNull('reopened_at')
                 ->update([
                     'reopened_by_user_id' => $userId ? (int) $userId : null,
                     'reopened_at' => now(),

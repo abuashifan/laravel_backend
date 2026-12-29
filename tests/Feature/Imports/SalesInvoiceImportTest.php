@@ -71,6 +71,25 @@ class SalesInvoiceImportTest extends TestCase
         $this->assertSame(SalesInvoice::class, $row->document_type);
     }
 
+    public function test_excel_date_cells_and_iso_dates_are_understood(): void
+    {
+        Storage::fake('local');
+        $ctx = $this->setUpTenant();
+        $this->seedSalesData();
+
+        // 46245 = nomor seri Excel untuk 11/08/2026.
+        $batch = $this->createBatch($ctx, [
+            ['Ref', 'Customer', 'Invoice Date', 'Due Date', 'Item', 'Quantity', 'Unit Price', 'Tax Code', 'Notes'],
+            ['INV-001', 'PT Alpha', '46245', '2026-08-25', 'Kertas A4', '5', '50000', '', ''],
+        ]);
+
+        $this->dispatchSync($batch['uuid'], $ctx['company']->id);
+
+        $invoice = SalesInvoice::query()->firstOrFail();
+        $this->assertSame('2026-08-11', $invoice->invoice_date->toDateString());
+        $this->assertSame('2026-08-25', $invoice->due_date->toDateString());
+    }
+
     // ── Test 2: Multi-line grouping ───────────────────────────────────
 
     public function test_two_rows_same_ref_create_one_invoice_with_two_lines(): void

@@ -101,6 +101,22 @@ class BudgetSubmissionListTest extends BudgetAnalysisTestCase
         $this->assertCount(2, $withOld);
     }
 
+    /** Pengajuan baru belum aktif sampai disetujui, tetapi harus tetap bisa dibuka dari daftar. */
+    public function test_it_shows_drafts_that_are_not_active_yet(): void
+    {
+        $this->bootScenario();
+        $marketing = $this->makeDepartment('MKT', 'Marketing');
+        $draft = $this->makeSubmission($this->period, $marketing->id, ['status' => 'draft', 'is_active' => false]);
+
+        $rows = $this->getJson('/api/budget-submissions', $this->headers)
+            ->assertStatus(200)->json('data');
+        $this->assertContains($draft->id, array_column($rows, 'id'));
+
+        $activeOnly = $this->getJson('/api/budget-submissions?is_active=true', $this->headers)
+            ->assertStatus(200)->json('data');
+        $this->assertNotContains($draft->id, array_column($activeOnly, 'id'));
+    }
+
     public function test_total_amount_matches_the_sum_of_budget_lines(): void
     {
         $this->bootScenario();

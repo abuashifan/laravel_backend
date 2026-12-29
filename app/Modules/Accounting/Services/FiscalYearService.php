@@ -15,16 +15,31 @@ class FiscalYearService
         return FiscalYear::query()
             ->where('company_id', $company->id)
             ->where('is_active', true)
+            // Tahun yang dibuka kembali aktif bersama tahun berikutnya; yang lama harus ditutup lebih dulu.
+            ->orderBy('year')
+            ->first();
+    }
+
+    public function getLastClosedFiscalYear(Company $company): ?FiscalYear
+    {
+        return FiscalYear::query()
+            ->where('company_id', $company->id)
+            ->where('status', 'closed')
+            ->orderByDesc('year')
             ->first();
     }
 
     public function getOrCreateActiveFiscalYear(Company $company, ?int $year = null): FiscalYear
     {
-        $year ??= (int) now()->format('Y');
-
         $active = $this->getActiveFiscalYear($company);
         if ($active) {
             return $active;
+        }
+
+        if ($year === null) {
+            // Tahun berjalan bisa sudah ditutup lebih awal (mis. akhir Desember): lanjut ke tahun berikutnya.
+            $lastClosedYear = (int) ($this->getLastClosedFiscalYear($company)?->year ?? 0);
+            $year = max((int) now()->format('Y'), $lastClosedYear + 1);
         }
 
         $fy = $this->createFiscalYear($company, $year);

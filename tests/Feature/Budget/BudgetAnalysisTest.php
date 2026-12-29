@@ -74,6 +74,19 @@ class BudgetAnalysisTest extends BudgetAnalysisTestCase
         $this->assertSame('1000.00', $this->firstRow(['group_by' => ['account']])['actual_amount']);
     }
 
+    /** Sisi kas/utang dari jurnal yang sama tidak boleh menghapus realisasi beban menjadi nol. */
+    public function test_balance_sheet_side_of_a_journal_does_not_cancel_the_actual(): void
+    {
+        $this->bootScenario();
+        $cash = $this->makeAccount('1100', 'Kas', 'asset');
+        $this->budgetLine($this->account, amount: 10_000, departmentId: $this->dept->id);
+        $this->postJournalLine($this->account->id, '2026-03-10', debit: 1_000, departmentId: $this->dept->id);
+        $this->postJournalLine($cash->id, '2026-03-10', credit: 1_000, departmentId: $this->dept->id);
+
+        $this->assertSame('1000.00', $this->analyze(['group_by' => []])['totals']['actual_amount']);
+        $this->assertNotContains($cash->id, array_column($this->analyze(['group_by' => ['account']])['rows'], 'account_id'));
+    }
+
     public function test_drill_down_levels_sum_consistently(): void
     {
         $this->bootScenario();
