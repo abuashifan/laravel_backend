@@ -8,7 +8,7 @@ use Illuminate\Support\Facades\DB;
  * Daftar PPN Keluaran (Fase 11 T11.1).
  *
  * Sumber: faktur penjualan (sales_invoices) yang taxable & sudah diposting.
- * DPP = subtotal_after_discount (atau tax_base_total bila ada LPG 3 kg, yang DPP-nya selisih harga),
+ * DPP = subtotal_after_discount, atau tax_base_total bila sebagian nilainya bukan dasar PPN (LPG 3 kg, barang tanpa PPN),
  * PPN = tax_total, Total = grand_total.
  * Status posted-family (posted/partially_paid/paid) diikutkan — faktur yang sudah
  * dibayar tetap wajib muncul di daftar PPN.
@@ -16,7 +16,7 @@ use Illuminate\Support\Facades\DB;
 class OutputVatReportService
 {
     /** Status faktur yang dianggap final/terposting (punya jurnal). */
-    private const POSTED_STATUSES = ['posted', 'partially_paid', 'paid'];
+    public const POSTED_STATUSES = ['posted', 'partially_paid', 'paid'];
 
     /**
      * @param  array{start_date?:string|null, end_date?:string|null}  $filters

@@ -75,6 +75,12 @@ class SalesCalculationService
                 $this->sum($percentLines, 'subtotal_after_discount', $precision) * $discountFactor + $this->sum($marginLines, 'tax_base_amount', $precision),
                 $precision
             );
+        } elseif ($taxTotal > 0) {
+            // Barang tanpa PPN di dalam faktur kena PPN bukan dasar pengenaan pajak.
+            $taxedLines = array_filter($calculatedLines, fn (array $line): bool => (float) ($line['tax_rate'] ?? 0) > 0);
+            if (count($taxedLines) < count($calculatedLines)) {
+                $taxBaseTotal = $this->round($this->sum($taxedLines, 'subtotal_after_discount', $precision) * $discountFactor, $precision);
+            }
         }
 
         return [

@@ -123,6 +123,7 @@ class SalesInvoiceService
                     ? trim((string) $data['invoice_number'])
                     : $this->documentNumberService->generate($company, DocumentType::SALES_INVOICE, (string) $data['invoice_date']),
                 'status' => 'draft',
+                'untaxed_reason' => $this->untaxedReason($data['untaxed_reason'] ?? null, (bool) ($data['is_taxable'] ?? false), (float) $headerTotals['tax_total']),
                 'applied_down_payment_amount' => $appliedDp,
                 'paid_amount' => 0,
                 'balance_due' => max(0, (float) $headerTotals['grand_total'] - $appliedDp),
@@ -281,6 +282,7 @@ class SalesInvoiceService
             $appliedDp = min((float) ($data['applied_down_payment_amount'] ?? $invoice->applied_down_payment_amount), (float) $headerTotals['grand_total']);
 
             $invoice->fill(array_merge($this->guardedForHeader($data), $headerTotals, [
+                'untaxed_reason' => $this->untaxedReason(array_key_exists('untaxed_reason', $data) ? $data['untaxed_reason'] : $invoice->untaxed_reason, (bool) ($data['is_taxable'] ?? $invoice->is_taxable), (float) $headerTotals['tax_total']),
                 'applied_down_payment_amount' => $appliedDp,
                 'balance_due' => max(0, (float) $headerTotals['grand_total'] - $appliedDp - (float) $invoice->paid_amount),
                 'updated_by' => auth()->id(),
@@ -291,6 +293,33 @@ class SalesInvoiceService
             $invoice->lines()->createMany($totals['lines']);
 
             return $this->withAvailableDepositSummary($invoice->refresh()->load('lines', 'customer', 'paymentTerm'));
+        });
+    }
+
+    /** Alasan hanya berlaku untuk faktur yang memang tanpa PPN. */
+    private function untaxedReason(?string $reason, bool $isTaxable, float $taxTotal): ?string
+    {
+        $reason = trim((string) $reason);
+
+        return $reason === '' || $isTaxable || $taxTotal > 0 ? null : $reason;
+    }
+
+    /**
+     * Mengisi alasan tanpa PPN pada faktur yang sudah jadi. Hanya keterangan: angka, jurnal, dan stok tidak
+     * berubah, jadi tetap boleh setelah faktur diposting atau dibayar.
+     */
+    public function updateUntaxedReason(SalesInvoice $invoice, ?string $reason): SalesInvoice
+    {
+        return DocumentLock::run($invoice, function () use ($invoice, $reason): SalesInvoice {
+            if ($invoice->status === 'void' || $invoice->is_taxable || (float) $invoice->tax_total > 0) {
+                throw ApiException::make('UNTAXED_REASON_NOT_APPLICABLE', 'Alasan hanya bisa diisi pada faktur tanpa PPN yang tidak dibatalkan.', 422);
+            }
+            $previous = $invoice->untaxed_reason;
+            $invoice->untaxed_reason = $this->untaxedReason($reason, false, 0.0);
+            $invoice->save();
+            $this->auditSales($this->auditLogService, 'sales_invoice.untaxed_reason_updated', 'sales', $invoice, 'invoice_number', ['from' => $previous, 'to' => $invoice->untaxed_reason]);
+
+            return $invoice;
         });
     }
 
