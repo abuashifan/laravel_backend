@@ -2,8 +2,6 @@
 
 namespace App\Modules\Reports\Services\Tax;
 
-use Illuminate\Support\Facades\DB;
-
 /**
  * Ekspor E-Faktur Masukan / Pembelian — CSV format DJP (Fase 12 T12.2).
  *
@@ -13,9 +11,6 @@ use Illuminate\Support\Facades\DB;
  */
 class EfakturPurchaseExportService
 {
-    /** Status tagihan yang dianggap final/terposting (punya jurnal). */
-    private const POSTED_STATUSES = ['posted', 'partially_paid', 'paid'];
-
     /** Kolom CSV baku (urutan tetap). */
     public const HEADERS = [
         'NPWP',
@@ -36,25 +31,7 @@ class EfakturPurchaseExportService
      */
     public function export(array $filters): array
     {
-        $records = DB::connection('tenant')->table('vendor_bills as vb')
-            ->leftJoin('contacts as c', 'c.id', '=', 'vb.vendor_id')
-            // PPN yang diisi manual tidak ditandai is_taxable, tetapi tetap masuk akun PPN.
-            ->where(fn ($q) => $q->where('vb.is_taxable', '=', 1)->orWhere('vb.tax_total', '>', 0))
-            ->whereIn('vb.status', self::POSTED_STATUSES)
-            ->when($filters['start_date'] ?? null, fn ($q, $v) => $q->whereDate('vb.bill_date', '>=', $v))
-            ->when($filters['end_date'] ?? null, fn ($q, $v) => $q->whereDate('vb.bill_date', '<=', $v))
-            ->orderBy('vb.bill_date')
-            ->orderBy('vb.bill_number')
-            ->select([
-                'vb.bill_number',
-                'vb.bill_date',
-                'vb.vendor_invoice_number',
-                'c.tax_number as npwp',
-                'c.name as vendor_name',
-                'vb.subtotal_after_discount as dpp',
-                'vb.tax_total as ppn',
-                'vb.grand_total as total',
-            ])
+        $records = InputVatQuery::build($filters)
             ->get();
 
         $rows = $records->map(fn ($r) => [

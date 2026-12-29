@@ -8,11 +8,14 @@ use App\Modules\MasterData\Models\Product;
 use App\Modules\MasterData\Models\ProductCategory;
 use App\Modules\MasterData\Models\Unit;
 use App\Modules\MasterData\Services\Concerns\ParsesBooleanFilters;
+use App\Modules\Settings\Models\Tax;
 use App\Shared\Api\AppliesListQuery;
 use App\Shared\Exceptions\ApiException;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Pagination\LengthAwarePaginator as ConcretePaginator;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\DB;
 
 class ProductService
 {
@@ -86,7 +89,12 @@ class ProductService
 
         $this->validateRelations($data);
 
-        return Product::query()->create($data);
+        return DB::connection('tenant')->transaction(function () use ($data): Product {
+            $product = Product::query()->create(Arr::except($data, 'reference_prices'));
+            $this->syncReferencePrices($product, $data);
+
+            return $product;
+        });
     }
 
     public function update(Product $product, array $data): Product
@@ -115,10 +123,34 @@ class ProductService
             $this->assertNoRemainingStock($product);
         }
 
-        $product->fill($data);
-        $product->save();
+        return DB::connection('tenant')->transaction(function () use ($product, $data): Product {
+            $product->fill(Arr::except($data, 'reference_prices'));
+            $product->save();
+            $this->syncReferencePrices($product, $data);
 
-        return $product->refresh();
+            return $product->refresh();
+        });
+    }
+
+    /**
+     * Daftar harga acuan yang dikirim menggantikan daftar lama; tidak dikirim = tidak berubah. Dokumen lama
+     * tidak terpengaruh karena harga acuannya disimpan di baris dokumen.
+     *
+     * @param  array<string,mixed>  $data
+     */
+    private function syncReferencePrices(Product $product, array $data): void
+    {
+        if (array_key_exists('reference_prices', $data)) {
+            $product->referencePrices()->delete();
+            $product->referencePrices()->createMany((array) $data['reference_prices']);
+        }
+
+        $usesMargin = $product->tax_id && Tax::query()->whereKey($product->tax_id)->where('method', Tax::METHOD_MARGIN)->exists();
+        if ($usesMargin && ! $product->referencePrices()->exists()) {
+            throw ApiException::make('REFERENCE_PRICE_REQUIRED', 'Isi harga acuan (HJE) produk ini, karena PPN-nya dihitung dari selisih harga jual dan harga acuan.', 422, [
+                'reference_prices' => ['Harga acuan wajib diisi untuk jenis PPN ini.'],
+            ]);
+        }
     }
 
     public function deactivate(Product $product): Product

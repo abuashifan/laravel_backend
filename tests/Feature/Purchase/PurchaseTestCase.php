@@ -8,6 +8,7 @@ use App\Modules\MasterData\Models\Contact;
 use App\Modules\MasterData\Models\Product;
 use App\Modules\MasterData\Models\Unit;
 use App\Modules\MasterData\Models\Warehouse;
+use App\Modules\Settings\Services\CompanySettingService;
 use App\Shared\Models\Company;
 use App\Shared\Models\CompanyAccountingSetting;
 use App\Shared\Models\CompanyUser;
@@ -96,6 +97,9 @@ abstract class PurchaseTestCase extends TestCase
             'is_stock_item' => true,
             'is_active' => true,
         ])->id;
+
+        // PKP: PPN pembelian masuk PPN Masukan. Perusahaan bukan PKP diuji di PurchaseDocumentTaxTest.
+        app(CompanySettingService::class)->getOrCreateModuleSetting($company)->forceFill(['tax_enabled' => true])->save();
 
         Sanctum::actingAs($user, ['*']);
 

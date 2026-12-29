@@ -33,6 +33,11 @@ class UpdateProductRequest extends FormRequest
             'inventory_account_id' => ['nullable', 'integer', Rule::exists('tenant.chart_of_accounts', 'id')->where('account_type', 'asset')->where('is_active', true), new PostableAccount],
             'inventory_interim_account_id' => ['nullable', 'integer', Rule::exists('tenant.chart_of_accounts', 'id')->where('account_type', 'liability')->where('is_active', true), new PostableAccount],
             'cogs_account_id' => ['nullable', 'integer', Rule::exists('tenant.chart_of_accounts', 'id')->where('account_type', 'expense')->where('is_active', true), new PostableAccount],
+            // PPN khusus produk; kosong = mengikuti pilihan di dokumen.
+            'tax_id' => ['nullable', 'integer', Rule::exists('tenant.taxes', 'id')],
+            'reference_prices' => ['nullable', 'array', 'max:200'],
+            'reference_prices.*.price' => ['required', 'numeric', 'min:0', 'max:9999999999999'],
+            'reference_prices.*.effective_from' => ['required', 'date_format:Y-m-d', 'distinct'],
         ];
     }
 

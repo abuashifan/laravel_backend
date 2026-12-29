@@ -672,10 +672,10 @@ class SalesInvoiceService
 
         $revenueGrouped = $this->scaleGroupedAmounts($revenueGrouped, (float) $invoice->subtotal_before_discount);
 
-        if ($totalDiscount > 0.0 && $discountGrouped === []) {
+        if ($totalDiscount > 0.0 && array_sum($discountGrouped) <= 0.0) {
             // Header-level discount with no line-level discount to attribute it to.
             // Diskon tingkat header tidak punya dimensi untuk diwarisi.
-            $discountGrouped[$this->dimensionKey($this->accountResolver->getDiscountAccountIdForLine([]), null)] = $totalDiscount;
+            $discountGrouped = [$this->dimensionKey($this->accountResolver->getDiscountAccountIdForLine([]), null) => $totalDiscount];
         }
         $discountGrouped = $totalDiscount > 0.0 ? $this->scaleGroupedAmounts($discountGrouped, $totalDiscount) : [];
 

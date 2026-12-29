@@ -47,7 +47,7 @@ class EfakturExportTest extends JournalTestCase
 
         $lines = $this->csvLines($res->streamedContent());
 
-        $this->assertSame(['NPWP', 'NAMA', 'NOMOR_FAKTUR_PAJAK', 'TANGGAL_FAKTUR', 'MASA_PAJAK', 'TAHUN_PAJAK', 'DPP', 'PPN', 'TOTAL', 'REFERENSI'], $lines[0]);
+        $this->assertSame(['NPWP', 'NAMA', 'NOMOR_FAKTUR_PAJAK', 'TANGGAL_FAKTUR', 'MASA_PAJAK', 'TAHUN_PAJAK', 'DPP', 'PPN', 'TOTAL', 'REFERENSI', 'KODE_TRANSAKSI'], $lines[0]);
         $this->assertCount(3, $lines); // header + 2 rows
 
         // INV-1: NPWP from contact, NSFP blank, masa 06, tahun 2026, ref = invoice number.

@@ -8,7 +8,8 @@ use Illuminate\Support\Facades\DB;
  * Daftar PPN Keluaran (Fase 11 T11.1).
  *
  * Sumber: faktur penjualan (sales_invoices) yang taxable & sudah diposting.
- * DPP = subtotal_after_discount, PPN = tax_total, Total = grand_total.
+ * DPP = subtotal_after_discount (atau tax_base_total bila ada LPG 3 kg, yang DPP-nya selisih harga),
+ * PPN = tax_total, Total = grand_total.
  * Status posted-family (posted/partially_paid/paid) diikutkan — faktur yang sudah
  * dibayar tetap wajib muncul di daftar PPN.
  */
@@ -37,7 +38,7 @@ class OutputVatReportService
                 'si.invoice_number',
                 'si.invoice_date',
                 'c.name as customer_name',
-                'si.subtotal_after_discount as dpp',
+                DB::raw('COALESCE(si.tax_base_total, si.subtotal_after_discount) as dpp'),
                 'si.tax_total as ppn',
                 'si.grand_total as total',
             ])

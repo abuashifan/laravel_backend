@@ -119,7 +119,7 @@ class VendorBillService
             ]);
             $this->validateFixedAssetLines($lines);
             $lines = $this->withDraftPurchaseExpenseSnapshots($lines);
-            $lines = app(TaxService::class)->applyToLines($lines, (bool) ($data['is_taxable'] ?? false), $data['bill_date']);
+            $lines = app(TaxService::class)->applyToPurchaseLines($lines, (bool) ($data['is_taxable'] ?? false), $data['bill_date']);
             $totals = $this->calculationService->calculateDocument($lines, $data);
             $headerTotals = $totals;
             unset($headerTotals['lines']);
@@ -329,7 +329,7 @@ class VendorBillService
             ]);
             $this->validateFixedAssetLines($lines);
             $lines = $this->withDraftPurchaseExpenseSnapshots($lines);
-            $lines = app(TaxService::class)->applyToLines($lines, (bool) ($data['is_taxable'] ?? $bill->is_taxable), $data['bill_date'] ?? $bill->bill_date);
+            $lines = app(TaxService::class)->applyToPurchaseLines($lines, (bool) ($data['is_taxable'] ?? $bill->is_taxable), $data['bill_date'] ?? $bill->bill_date);
             $totals = $this->calculationService->calculateDocument($lines, array_merge($bill->toArray(), $data));
             $headerTotals = $totals;
             unset($headerTotals['lines']);
@@ -795,7 +795,7 @@ class VendorBillService
     {
         $lines = $this->normalizePurchaseLines((array) $data['lines']);
 
-        $lines = app(TaxService::class)->applyToLines($lines, (bool) ($data['is_taxable'] ?? false), $data['bill_date']);
+        $lines = app(TaxService::class)->applyToPurchaseLines($lines, (bool) ($data['is_taxable'] ?? false), $data['bill_date']);
 
         return (float) $this->calculationService->calculateDocument($lines, $data)['grand_total'];
     }

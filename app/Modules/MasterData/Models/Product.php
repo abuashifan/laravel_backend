@@ -6,6 +6,7 @@ use Database\Factories\Tenant\ProductFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Product extends Model
 {
@@ -40,6 +41,7 @@ class Product extends Model
         'inventory_account_id',
         'inventory_interim_account_id',
         'cogs_account_id',
+        'tax_id',
     ];
 
     protected $casts = [
@@ -57,6 +59,7 @@ class Product extends Model
         'inventory_account_id' => 'integer',
         'inventory_interim_account_id' => 'integer',
         'cogs_account_id' => 'integer',
+        'tax_id' => 'integer',
         'metadata' => 'array',
     ];
 
@@ -79,6 +82,12 @@ class Product extends Model
     public function unit(): BelongsTo
     {
         return $this->belongsTo(Unit::class, 'unit_id');
+    }
+
+    /** Harga acuan terbaru lebih dulu. */
+    public function referencePrices(): HasMany
+    {
+        return $this->hasMany(ProductReferencePrice::class, 'product_id')->orderByDesc('effective_from');
     }
 
     public function salesAccount(): BelongsTo

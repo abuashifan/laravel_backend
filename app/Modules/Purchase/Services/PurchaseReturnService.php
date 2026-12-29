@@ -588,10 +588,11 @@ class PurchaseReturnService
 
     private function totals(array $lines): array
     {
-        $subtotal = array_sum(array_map(fn ($line) => (float) $line['quantity'] * (float) $line['unit_price'], $lines));
         $discount = array_sum(array_column($lines, 'discount_amount'));
         $tax = array_sum(array_column($lines, 'tax_amount'));
         $grand = array_sum(array_column($lines, 'line_total'));
+        // Dari total baris, bukan harga x jumlah: PPN bisa sudah termasuk di dalam harga.
+        $subtotal = round($grand - $tax + $discount, 2);
 
         return ['subtotal_before_discount' => $subtotal, 'discount_total' => $discount, 'tax_total' => $tax, 'grand_total' => $grand];
     }
