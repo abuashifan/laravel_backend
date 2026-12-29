@@ -244,6 +244,9 @@ class AccountMappingRequiredTest extends TenantTestCase
 
     public function test_vendor_bill_with_tax_without_tax_input_mapping_returns_422(): void
     {
+        // Akun PPN Masukan hanya dipakai perusahaan PKP; selain itu PPN masuk harga pokok.
+        $this->patchJson('/api/settings/company/modules', ['tax_enabled' => true], $this->headers)->assertOk();
+
         $bill = $this->postJson('/api/purchase/bills', [
             'vendor_id' => $this->vendor->id,
             'bill_date' => '2026-05-01',
