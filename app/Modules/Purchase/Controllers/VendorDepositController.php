@@ -70,7 +70,25 @@ class VendorDepositController extends Controller
 
     public function refund(RefundVendorDepositRequest $request, int $id): JsonResponse
     {
-        return $this->successResponse($this->service->refund(VendorDeposit::query()->findOrFail($id), (float) $request->validated('amount'), $request->validated('reason')), 'Vendor deposit refunded successfully');
+        $data = $request->validated();
+
+        return $this->successResponse($this->service->refund(
+            VendorDeposit::query()->findOrFail($id),
+            (float) $data['amount'],
+            (string) $data['refund_date'],
+            isset($data['cash_bank_account_id']) ? (int) $data['cash_bank_account_id'] : null,
+            $data['reason'] ?? null,
+        ), 'Vendor deposit refunded successfully');
+    }
+
+    public function voidRefund(PurchaseRequestActionRequest $request, int $id, int $refundId): JsonResponse
+    {
+        return $this->successResponse($this->service->voidRefund(VendorDeposit::query()->findOrFail($id), $refundId, $request->validated('reason')), 'Vendor deposit refund voided successfully');
+    }
+
+    public function voidAllocation(PurchaseRequestActionRequest $request, int $id, int $allocationId): JsonResponse
+    {
+        return $this->successResponse($this->service->voidAllocation(VendorDeposit::query()->findOrFail($id), $allocationId, $request->validated('reason')), 'Vendor deposit allocation voided successfully');
     }
 
     public function available(Request $request): JsonResponse

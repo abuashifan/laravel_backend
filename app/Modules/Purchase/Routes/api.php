@@ -81,6 +81,8 @@ Route::middleware(['auth:sanctum', 'company.access'])->prefix('purchase')->group
     Route::patch('/vendor-deposits/{id}', [VendorDepositController::class, 'update'])->middleware('permission:purchase.deposits.edit');
     Route::delete('/vendor-deposits/{id}', [VendorDepositController::class, 'destroy'])->middleware('permission:purchase.deposits.delete');
     Route::patch('/vendor-deposits/{id}/refund', [VendorDepositController::class, 'refund'])->middleware('permission:purchase.deposits.refund');
+    Route::patch('/vendor-deposits/{id}/refunds/{refundId}/void', [VendorDepositController::class, 'voidRefund'])->middleware('permission:purchase.deposits.refund');
+    Route::patch('/vendor-deposits/{id}/allocations/{allocationId}/void', [VendorDepositController::class, 'voidAllocation'])->middleware('permission:purchase.deposits.approve');
     Route::post('/vendor-deposits/{id}/allocate-to-bill/{billId}', [VendorDepositController::class, 'allocateToBill'])->middleware('permission:purchase.deposits.approve');
 
     Route::get('/payments', [VendorPaymentController::class, 'index'])->middleware('permission:purchase.payments.view');

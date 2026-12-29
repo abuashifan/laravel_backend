@@ -70,4 +70,14 @@ class VendorDeposit extends Model
 
         return trim(($account->account_code ? $account->account_code.' - ' : '').$account->account_name);
     }
+
+    /** Status menurut angkanya, dipakai saat pemakaian atau refund dibatalkan. */
+    public function statusFromBalance(): string
+    {
+        if ((float) $this->remaining_amount <= 0) {
+            return (float) $this->allocated_amount > 0 ? 'fully_allocated' : 'refunded';
+        }
+
+        return (float) $this->remaining_amount < (float) $this->amount ? 'partially_allocated' : 'posted';
+    }
 }

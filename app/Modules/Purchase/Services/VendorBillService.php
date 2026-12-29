@@ -516,7 +516,7 @@ class VendorBillService
             if ($deposit) {
                 $deposit->allocated_amount = max(0, (float) $deposit->allocated_amount - (float) $allocation->allocated_amount);
                 $deposit->remaining_amount = (float) $deposit->remaining_amount + (float) $allocation->allocated_amount;
-                $deposit->status = 'posted';
+                $deposit->status = $deposit->statusFromBalance();
                 $deposit->save();
             }
             $this->voidEffectService->voidJournalById((int) $allocation->journal_entry_id, $reason);
