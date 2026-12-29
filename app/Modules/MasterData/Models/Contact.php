@@ -34,6 +34,8 @@ class Contact extends Model
         'email',
         'address',
         'tax_number',
+        'tax_id_type',
+        'construction_certificate',
         'notes',
         'is_active',
         'metadata',

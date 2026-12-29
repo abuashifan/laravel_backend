@@ -34,10 +34,11 @@ class PlanPermissionResolver
 
     public function __construct(
         private readonly PlanOwnerResolver $planOwnerResolver,
+        private readonly SubscriptionService $subscriptions,
     ) {}
 
     /**
-     * Fitur yang dibuka paket perusahaan ini. Dikirim juga ke frontend supaya
+     * Fitur yang dibuka paket perusahaan ini, ditambah add-on pemiliknya. Dikirim juga ke frontend supaya
      * UI bisa membedakan "minta ke admin perusahaan" dari "naikkan paket".
      *
      * @return list<string>
@@ -48,11 +49,19 @@ class PlanPermissionResolver
             return $this->featureCache[$company->id];
         }
 
-        $plan = $this->planOwnerResolver->planForCompany($company);
-        $features = array_values(array_filter(
-            (array) ($plan?->features ?? []),
+        $owner = $this->planOwnerResolver->ownerOf($company);
+        $features = $owner ? (array) ($this->planOwnerResolver->planFor($owner)?->features ?? []) : [];
+
+        foreach (array_keys((array) config('plan_features.addons', [])) as $product) {
+            if ($owner && $this->subscriptions->hasAccess($owner, $product)) {
+                array_push($features, ...(array) ($this->subscriptions->planFor($owner, $product)?->features ?? []));
+            }
+        }
+
+        $features = array_values(array_unique(array_filter(
+            $features,
             static fn ($feature): bool => is_string($feature) && $feature !== '',
-        ));
+        )));
 
         if ($company->id !== null) {
             $this->featureCache[$company->id] = $features;

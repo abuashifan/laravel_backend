@@ -29,18 +29,18 @@ class TaxService
         return Tax::query()->with('rates')->orderByDesc('is_default')->orderBy('name')->get();
     }
 
-    /** @param  array{name:string,rate:float|int|string,effective_from:string,is_default?:bool}  $data */
+    /** @param  array{name:string,rate:float|int|string,effective_from:string}  $data */
     public function create(array $data): Tax
     {
         return DB::connection('tenant')->transaction(function () use ($data): Tax {
             $tax = Tax::query()->create(['name' => trim($data['name']), 'is_active' => true, 'is_default' => false]);
             $tax->rates()->create(['rate' => $data['rate'], 'effective_from' => $data['effective_from']]);
 
-            return $this->setDefaultWhenRequested($tax, (bool) ($data['is_default'] ?? false));
+            return $tax->load('rates');
         });
     }
 
-    /** @param  array{name?:string,is_active?:bool,is_default?:bool}  $data */
+    /** @param  array{name?:string,is_active?:bool}  $data */
     public function update(Tax $tax, array $data): Tax
     {
         return DB::connection('tenant')->transaction(function () use ($tax, $data): Tax {
@@ -50,16 +50,12 @@ class TaxService
             if (array_key_exists('is_active', $data)) {
                 $tax->is_active = (bool) $data['is_active'];
             }
-            if (($data['is_default'] ?? false) && $tax->usesMargin()) {
-                throw ApiException::make('MARGIN_TAX_CANNOT_BE_DEFAULT', $tax->name.' hanya berlaku untuk produk tertentu, jadi tidak bisa menjadi pajak utama.', 422);
-            }
-            $willBeDefault = $tax->is_default || ($data['is_default'] ?? false);
-            if ($willBeDefault && ! $tax->is_active) {
-                throw ApiException::make('DEFAULT_TAX_MUST_BE_ACTIVE', 'Pajak utama harus aktif. Pilih pajak utama lain dulu.', 422);
+            if ($tax->is_default && ! $tax->is_active) {
+                throw ApiException::make('DEFAULT_TAX_MUST_BE_ACTIVE', 'PPN bawaan produk tidak bisa dinonaktifkan.', 422);
             }
             $tax->save();
 
-            return $this->setDefaultWhenRequested($tax, (bool) ($data['is_default'] ?? false));
+            return $tax->load('rates');
         });
     }
 
@@ -98,9 +94,9 @@ class TaxService
     }
 
     /**
-     * Pajak baris dokumen penjualan. Dokumen kena PPN: PPN milik produk didahulukan, lalu pajak yang dipilih di
-     * dokumen; tarifnya yang berlaku pada tanggal dokumen, apa pun persen yang dikirim. Dokumen lain dan baris
-     * tanpa pilihan pajak memakai persen yang diisi manual.
+     * Pajak baris dokumen penjualan. Dokumen kena PPN: jenis PPN milik produk didahulukan, lalu yang dikirim di
+     * baris (PPN biasa); tarifnya yang berlaku pada tanggal dokumen, apa pun persen yang dikirim. Dokumen lain dan
+     * baris tanpa jenis PPN memakai persen yang diisi manual.
      *
      * @param  array<int,array<string,mixed>>  $lines
      * @return array<int,array<string,mixed>>
@@ -196,19 +192,9 @@ class TaxService
             ->orderByDesc('effective_from')
             ->value('rate');
         if ($rate === null) {
-            throw ApiException::make('TAX_RATE_NOT_AVAILABLE', 'Belum ada tarif pajak yang berlaku pada tanggal '.Carbon::parse($date)->format('d/m/Y').'. Tambahkan di Pengaturan Perusahaan, tab Pajak.', 422);
+            throw ApiException::make('TAX_RATE_NOT_AVAILABLE', 'Belum ada tarif pajak yang berlaku pada tanggal '.Carbon::parse($date)->format('d/m/Y').'. Tambahkan di data produk, bagian Jenis PPN.', 422);
         }
 
         return (float) $rate;
-    }
-
-    private function setDefaultWhenRequested(Tax $tax, bool $makeDefault): Tax
-    {
-        if ($makeDefault && ! $tax->is_default) {
-            Tax::query()->where('is_default', true)->update(['is_default' => false]);
-            $tax->forceFill(['is_default' => true])->save();
-        }
-
-        return $tax->refresh()->load('rates');
     }
 }

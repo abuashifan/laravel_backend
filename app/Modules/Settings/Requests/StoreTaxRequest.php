@@ -16,7 +16,6 @@ class StoreTaxRequest extends FormRequest
     {
         return [
             'name' => ['required', 'string', 'max:100', Rule::unique('tenant.taxes', 'name')],
-            'is_default' => ['nullable', 'boolean'],
             'rate' => ['required', 'numeric', 'min:0', 'max:100'],
             'effective_from' => ['required', 'date_format:Y-m-d'],
         ];

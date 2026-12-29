@@ -43,16 +43,16 @@ class TaxSettingTest extends SalesTestCase
         $this->deleteJson($url.'/'.$rates[1]['id'], [], $ctx['headers'])->assertStatus(422)->assertJsonPath('code', 'TAX_NEEDS_A_RATE');
     }
 
-    public function test_only_one_default_tax_and_it_must_stay_active(): void
+    /** Jenis PPN dipilih di produk: semuanya langsung tersedia, dan bawaannya tetap PPN biasa. */
+    public function test_all_kinds_are_available_and_the_default_is_fixed(): void
     {
         $ctx = $this->setUpTenant();
-        [$ppn, $luxury] = array_column($this->getJson('/api/settings/taxes', $ctx['headers'])->json('data.taxes'), 'id');
+        $taxes = $this->getJson('/api/settings/taxes', $ctx['headers'])->assertOk()->json('data.taxes');
+        $this->assertSame(['PPN' => true, 'PPN Barang Mewah' => true, 'PPN LPG 3 kg' => true], array_column($taxes, 'is_active', 'name'));
 
-        $this->patchJson('/api/settings/taxes/'.$ppn, ['is_active' => false], $ctx['headers'])->assertStatus(422)->assertJsonPath('code', 'DEFAULT_TAX_MUST_BE_ACTIVE');
-        $this->patchJson('/api/settings/taxes/'.$luxury, ['is_default' => true], $ctx['headers'])->assertOk()->assertJsonPath('data.is_default', true);
-        $taxes = collect($this->getJson('/api/settings/taxes', $ctx['headers'])->json('data.taxes'));
-        $this->assertSame([$luxury], $taxes->where('is_default', true)->pluck('id')->values()->all());
-        $this->patchJson('/api/settings/taxes/'.$ppn, ['is_active' => false], $ctx['headers'])->assertOk()->assertJsonPath('data.is_active', false);
+        $this->patchJson('/api/settings/taxes/'.$taxes[0]['id'], ['is_active' => false], $ctx['headers'])->assertStatus(422)->assertJsonPath('code', 'DEFAULT_TAX_MUST_BE_ACTIVE');
+        $this->patchJson('/api/settings/taxes/'.$taxes[1]['id'], ['is_default' => true, 'is_active' => false], $ctx['headers'])->assertOk()
+            ->assertJsonPath('data.is_default', false)->assertJsonPath('data.is_active', false);
     }
 
     public function test_members_without_settings_permission_can_read_but_not_change(): void

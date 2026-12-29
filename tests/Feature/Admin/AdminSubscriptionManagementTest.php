@@ -179,4 +179,35 @@ class AdminSubscriptionManagementTest extends TestCase
         $this->postJson("/api/admin/clients/{$client->id}/renew")->assertStatus(401);
         $this->getJson('/api/admin/clients/due-soon')->assertStatus(401);
     }
+
+    public function test_admin_can_sell_and_try_the_tax_addon_without_touching_the_accounting_plan(): void
+    {
+        $admin = $this->platformAdmin();
+        $client = $this->clientOn('basic');
+        $this->actingAsAdmin($admin);
+        $url = "/api/admin/clients/{$client->id}";
+
+        $this->getJson('/api/admin/plans?product=tax')->assertOk()->assertJsonPath('data.0.code', 'tax');
+        $this->getJson($url)->assertOk()->assertJsonPath('data.tax_subscription', null);
+
+        $this->postJson($url.'/trial', ['product' => 'tax', 'days' => 10])->assertOk()
+            ->assertJsonPath('data.tax_subscription.state', 'active')
+            ->assertJsonPath('data.tax_subscription.is_trial', true)
+            ->assertJsonPath('data.tax_subscription.days_remaining', 10)
+            ->assertJsonPath('data.plan.code', 'basic')
+            ->assertJsonPath('data.subscription.state', 'none');
+        // Sekali per client, dan tidak pernah untuk paket yang mengunci login.
+        $this->postJson($url.'/trial', ['product' => 'tax', 'days' => 10])->assertStatus(422);
+        $this->postJson($url.'/trial', ['product' => 'accounting', 'days' => 10])->assertStatus(422);
+
+        $this->postJson($url.'/renew', ['product' => 'tax', 'billing_cycle' => 'yearly'])->assertOk()
+            ->assertJsonPath('data.tax_subscription.is_trial', false)
+            ->assertJsonPath('data.tax_subscription.billing_cycle', 'yearly');
+
+        Subscription::query()->where('product', 'tax')->update(['ends_at' => now()->subMonth()]);
+        $this->getJson($url)->assertJsonPath('data.tax_subscription.state', 'expired');
+        $this->postJson($url.'/unlock', ['product' => 'tax'])->assertOk()
+            ->assertJsonPath('data.tax_subscription.state', 'grace')
+            ->assertJsonPath('data.plan.code', 'basic');
+    }
 }

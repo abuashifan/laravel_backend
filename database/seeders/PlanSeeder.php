@@ -223,6 +223,25 @@ class PlanSeeder extends Seeder
             );
         }
 
+        // Add-on Pajak: dibeli terpisah di semua tier, tidak ada paket yang sudah termasuk.
+        // HARGA: menunggu keputusan pemilik produk.
+        if (Schema::hasColumn('plans', 'product')) {
+            Plan::updateOrCreate(
+                ['code' => Plan::TAX_CODE],
+                [
+                    'name' => 'Pajak',
+                    'product' => 'tax',
+                    'description' => 'Add-on Pajak untuk Finlite Accounting: pajak penghasilan usaha.',
+                    'max_users' => 1,
+                    'max_companies' => 1,
+                    'monthly_price' => 0,
+                    'yearly_price' => 0,
+                    'status' => 'active',
+                    'features' => ['tax_income'],
+                ]
+            );
+        }
+
         // Tier khusus: jumlah perusahaannya tidak ditentukan paket, melainkan
         // diisi per client lewat `users.company_quota`. `max_companies` di sini
         // hanya nilai cadangan kalau kuota client belum diisi. Fiturnya sengaja

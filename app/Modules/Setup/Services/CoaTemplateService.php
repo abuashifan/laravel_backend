@@ -10,7 +10,6 @@ use App\Modules\Journal\Models\JournalEntryLine;
 use App\Modules\MasterData\Models\ChartOfAccount;
 use App\Modules\MasterData\Services\AccountMappingStorageService;
 use App\Modules\MasterData\Services\ChartOfAccountService;
-use App\Modules\Settings\Models\Tax;
 use App\Modules\Settings\Services\CompanySettingService;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
@@ -136,11 +135,6 @@ class CoaTemplateService
             // ke akun template yang baru dibuat di atas. Kategorinya sendiri sudah
             // ada sejak migration tenant -- yang diisi di sini hanya kolom akunnya.
             $this->fixedAssetCategoryAccountLinker->linkDefaults();
-
-            // PPN LPG 3 kg tersedia untuk semua perusahaan; template ini hanya mengaktifkannya sejak awal.
-            if ((bool) config("coa_templates.templates.{$templateId}.enables_margin_tax", false)) {
-                Tax::query()->where('method', Tax::METHOD_MARGIN)->update(['is_active' => true]);
-            }
 
             return $created;
         });

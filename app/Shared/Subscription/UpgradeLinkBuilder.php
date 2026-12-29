@@ -32,6 +32,11 @@ class UpgradeLinkBuilder
             return null;
         }
 
+        $product = explode('.', (string) $permission, 2)[0];
+        if (config("plan_features.addons.{$product}") !== null) {
+            return $this->addonLinkFor($company, $product);
+        }
+
         $plan = $this->planOwnerResolver->planForCompany($company);
         $planName = $plan?->name ?? 'belum ada paket';
 
@@ -47,6 +52,20 @@ class UpgradeLinkBuilder
                 $company->name,
                 $planName,
             );
+
+        return 'https://wa.me/'.$number.'?text='.rawurlencode($message);
+    }
+
+    /** Add-on dibeli terpisah, jadi pesannya bukan "naikkan paket". */
+    public function addonLinkFor(Company $company, string $product): ?string
+    {
+        $number = (string) config('services.support.whatsapp_number', '');
+
+        if ($number === '') {
+            return null;
+        }
+
+        $message = sprintf('Halo, saya ingin mengaktifkan %s untuk %s.', config("plan_features.addons.{$product}", $product), $company->name);
 
         return 'https://wa.me/'.$number.'?text='.rawurlencode($message);
     }

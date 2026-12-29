@@ -31,6 +31,7 @@ Route::prefix('admin')->group(function () {
         Route::patch('/clients/{id}/plan', [ClientUserController::class, 'updatePlan']);
         Route::post('/clients/{id}/reset-password', [ClientUserController::class, 'resetPassword']);
         Route::post('/clients/{id}/subscribe', [ClientUserController::class, 'subscribe']);
+        Route::post('/clients/{id}/trial', [ClientUserController::class, 'startTrial']);
         Route::post('/clients/{id}/renew', [ClientUserController::class, 'renew']);
         Route::post('/clients/{id}/unlock', [ClientUserController::class, 'unlock']);
         Route::post('/clients/{id}/companies/{companyId}/repair-tenant', [ClientUserController::class, 'repairTenant'])->middleware('throttle:10,1');

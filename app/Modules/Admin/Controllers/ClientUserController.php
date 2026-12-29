@@ -21,6 +21,9 @@ class ClientUserController extends Controller
 {
     use ApiResponse;
 
+    /** Produk selain akuntansi. Langganannya tidak mengunci login. */
+    private const OTHER_PRODUCTS = ['pos', 'gudang', 'workspace', 'tax'];
+
     /** Data kontak client — semuanya opsional, diisi seadanya oleh owner aplikasi. */
     private const PROFILE_RULES = [
         'phone' => ['sometimes', 'nullable', 'string', 'max:50'],
@@ -268,6 +271,27 @@ class ClientUserController extends Controller
     }
 
     /**
+     * Masa coba add-on. Lamanya diisi admin per client karena belum ada lama
+     * baku. Paket akuntansi tidak bisa: masa cobanya yang habis akan mengunci login.
+     */
+    public function startTrial(Request $request, int $id, SubscriptionService $subscriptions): JsonResponse
+    {
+        $user = $this->client($id);
+
+        $data = $request->validate([
+            'product' => ['required', Rule::in(array_keys((array) config('plan_features.addons', [])))],
+            'days' => ['required', 'integer', 'min:1', 'max:365'],
+        ]);
+
+        $plan = Plan::query()->where('product', $data['product'])->where('status', 'active')->firstOrFail();
+        if ($subscriptions->startTrial($user, $plan, (int) $data['days']) === null) {
+            return $this->errorResponse('Client ini sudah pernah memakai add-on tersebut. Pakai Perpanjang.', 422);
+        }
+
+        return $this->successResponse($this->service->payload($user->refresh()), 'Trial started successfully');
+    }
+
+    /**
      * Baris baru yang mulai TEPAT di `ends_at` langganan sebelumnya — bukan
      * hari ini. `plan_id`/`billing_cycle` kosong berarti melanjutkan yang
      * sama dengan langganan sebelumnya.
@@ -280,7 +304,7 @@ class ClientUserController extends Controller
             'plan_id' => ['sometimes', 'nullable', 'integer', 'exists:plans,id'],
             'billing_cycle' => ['sometimes', 'nullable', Rule::in(['monthly', 'yearly'])],
             // Produk yang diperpanjang bila `plan_id` kosong; bawaan akuntansi.
-            'product' => ['sometimes', Rule::in(['accounting', 'pos', 'gudang', 'workspace'])],
+            'product' => ['sometimes', Rule::in([SubscriptionService::PRODUCT_ACCOUNTING, ...self::OTHER_PRODUCTS])],
         ]);
 
         try {
@@ -304,7 +328,7 @@ class ClientUserController extends Controller
     public function unlock(Request $request, int $id, SubscriptionService $subscriptions): JsonResponse
     {
         $user = $this->client($id);
-        $product = in_array($request->input('product'), ['pos', 'gudang', 'workspace'], true) ? (string) $request->input('product') : SubscriptionService::PRODUCT_ACCOUNTING;
+        $product = in_array($request->input('product'), self::OTHER_PRODUCTS, true) ? (string) $request->input('product') : SubscriptionService::PRODUCT_ACCOUNTING;
 
         try {
             $subscriptions->unlock($user, $product);
