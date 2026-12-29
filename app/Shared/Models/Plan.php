@@ -27,6 +27,9 @@ class Plan extends Model
 
     public const GUDANG_FREE_CODE = 'gudang_free';
 
+    /** Add-on Pajak untuk Finlite Accounting (Fase 0 modul pajak). */
+    public const TAX_CODE = 'tax';
+
     /** Lama masa coba Kasir untuk pendaftaran mandiri (dimulai saat email terverifikasi). */
     public const POS_TRIAL_DAYS = 14;
 

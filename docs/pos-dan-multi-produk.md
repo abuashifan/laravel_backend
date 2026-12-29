@@ -579,3 +579,19 @@ sudah diklaim. Pilot fisik menunggu gudang tersedia.
   realisasi dari `committed_minor` per pos dan mencatatnya di
   `workspace_budget_releases`. Aman diulang.
 
+## Add-on Pajak — Fase 0
+
+Berbeda dari Kasir, Gudang, dan Workspace: produk `tax` **bukan aplikasi sendiri**. Ia menambah fitur pada
+Finlite Accounting, tabelnya ada di database tenant akuntansi, dan tidak lewat `ProductActivationService`.
+
+- Daftar add-on ada di `config/plan_features.php` bagian `addons`. `PlanPermissionResolver::featuresFor()`
+  menambahkan fitur paketnya ke fitur paket akuntansi pemilik selama langganan aktif atau tenggang.
+  Satu pembelian berlaku di semua perusahaan milik client. Tidak ada paket akuntansi yang sudah termasuk.
+- Fitur `tax_income` menggerbangi izin tulis (`tax.profile.edit`). Izin `view` tidak digerbangi, jadi data
+  tetap terbaca setelah add-on habis. Add-on yang habis tidak mengunci login (`subscriptions:sweep` hanya
+  memeriksa akuntansi).
+- `tax_rules` di database pusat menyimpan tarif bertanggal untuk semua client. Perubahan aturan = migration
+  yang menambah baris dengan `effective_from` baru; baris lama jangan diubah.
+- `app/Modules/Tax`: `GET/PUT /tax/profile` dan `GET /tax/rules?date=`.
+- Admin: `POST /admin/clients/{id}/trial` (`product`, `days`) khusus add-on, sekali per client. Perpanjang dan
+  buka kunci memakai endpoint yang sama dengan produk lain. Harga paket masih 0, menunggu pemilik produk.

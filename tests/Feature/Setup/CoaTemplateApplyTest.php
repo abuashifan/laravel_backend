@@ -58,6 +58,15 @@ class CoaTemplateApplyTest extends JournalTestCase
         $this->assertSame('gas_agent', $kas->metadata['template_id'] ?? null);
         $this->assertTrue((bool) Tax::query()->where('method', Tax::METHOD_MARGIN)->value('is_active'));
 
+        // Akun add-on Pajak terpasang sendiri dari nama akunnya, tanpa tertukar.
+        $taxAccounts = AccountMapping::query()->with('account')->where('module', 'tax')->get()
+            ->mapWithKeys(fn (AccountMapping $mapping): array => [$mapping->mapping_key => $mapping->account?->account_code])->sortKeys()->all();
+        $this->assertSame([
+            'tax.corporate_tax_expense' => '8310', 'tax.pph21_payable' => '2171', 'tax.pph23_payable' => '2172',
+            'tax.pph23_prepaid' => '1150', 'tax.pph25_prepaid' => '1151', 'tax.pph29_payable' => '2175',
+            'tax.pph42_payable' => '2173', 'tax.pph_final_expense' => '8300', 'tax.pph_final_payable' => '2174',
+        ], $taxAccounts);
+
         $persediaanGas = ChartOfAccount::query()->where('account_code', '1131')->firstOrFail();
         $persediaanHeader = ChartOfAccount::query()->where('account_code', '1130')->firstOrFail();
         $this->assertSame($persediaanHeader->id, $persediaanGas->parent_account_id);

@@ -110,6 +110,25 @@ class AccountMappingKey
     // Journal
     public const JOURNAL_SUSPENSE = 'journal.suspense';
 
+    // Tax (add-on)
+    public const TAX_PPH21_PAYABLE = 'tax.pph21_payable';
+
+    public const TAX_PPH23_PAYABLE = 'tax.pph23_payable';
+
+    public const TAX_PPH42_PAYABLE = 'tax.pph42_payable';
+
+    public const TAX_PPH_FINAL_PAYABLE = 'tax.pph_final_payable';
+
+    public const TAX_PPH29_PAYABLE = 'tax.pph29_payable';
+
+    public const TAX_PPH23_PREPAID = 'tax.pph23_prepaid';
+
+    public const TAX_PPH25_PREPAID = 'tax.pph25_prepaid';
+
+    public const TAX_PPH_FINAL_EXPENSE = 'tax.pph_final_expense';
+
+    public const TAX_CORPORATE_TAX_EXPENSE = 'tax.corporate_tax_expense';
+
     public static function all(): array
     {
         return array_keys((array) config('account_mappings.required_mappings', []));

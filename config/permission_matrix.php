@@ -141,6 +141,14 @@ return [
         ],
         'special' => ['fixed_assets.opening.import' => 'Impor aset awal'],
     ],
+    // Add-on Pajak: `tax.*` selain `view` digerbangi langganan (config/plan_features.php).
+    'tax' => [
+        'label' => 'Pajak',
+        'features' => [
+            'tax.profile' => ['Profil & tarif pajak', ['view', 'edit']],
+        ],
+        'special' => [],
+    ],
     'reports' => [
         'label' => 'Laporan',
         'features' => [

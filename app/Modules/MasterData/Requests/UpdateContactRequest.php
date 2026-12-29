@@ -25,6 +25,9 @@ class UpdateContactRequest extends FormRequest
             'email' => ['nullable', 'email', 'max:255'],
             'address' => ['nullable', 'string'],
             'tax_number' => ['nullable', 'string', 'max:100'],
+            'tax_id_type' => ['nullable', 'in:npwp,nik'],
+            // Menentukan tarif PPh 4(2) jasa konstruksi; kosong = bukan jasa konstruksi.
+            'construction_certificate' => ['nullable', 'in:none,small,medium_large'],
             'notes' => ['nullable', 'string'],
             'is_active' => ['nullable', 'boolean'],
         ];

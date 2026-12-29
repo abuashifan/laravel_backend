@@ -24,6 +24,7 @@ require base_path('app/Modules/CashBank/Routes/api.php');
 require base_path('app/Modules/Inventory/Routes/api.php');
 require base_path('app/Modules/FixedAssets/Routes/api.php');
 require base_path('app/Modules/Budget/Routes/api.php');
+require base_path('app/Modules/Tax/Routes/api.php');
 require base_path('app/Modules/Pos/Routes/api.php');
 require base_path('app/Modules/Gudang/Routes/api.php');
 require base_path('app/Modules/Workspace/Routes/api.php');

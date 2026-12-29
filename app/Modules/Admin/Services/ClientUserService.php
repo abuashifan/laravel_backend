@@ -135,6 +135,10 @@ class ClientUserService
             'pos_subscription' => $this->subscriptionService->currentFor($user, 'pos')
                 ? $this->subscriptionService->summaryFor($user, 'pos')
                 : null,
+            // Add-on Pajak (null kalau belum pernah).
+            'tax_subscription' => $this->subscriptionService->currentFor($user, 'tax')
+                ? $this->subscriptionService->summaryFor($user, 'tax')
+                : null,
             'email_verified' => $user->email_verified_at !== null,
         ];
     }

@@ -50,6 +50,22 @@ return [
     |
     */
 
+    /*
+    |--------------------------------------------------------------------------
+    | Add-on Finlite Accounting
+    |--------------------------------------------------------------------------
+    |
+    | Produk langganan yang fiturnya ditambahkan ke fitur paket akuntansi
+    | pemilik, selama langganannya aktif atau dalam tenggang. Kasir, Gudang, dan
+    | Workspace sengaja TIDAK di sini: mereka aplikasi sendiri dengan gerbang
+    | sendiri. Awalan izin add-on sama dengan kunci produknya.
+    |
+    */
+
+    'addons' => [
+        'tax' => 'Add-on Pajak',
+    ],
+
     'features' => [
 
         // --- Pro ke atas ---------------------------------------------------
@@ -123,6 +139,12 @@ return [
             'master_data.projects.create',
             'master_data.projects.edit',
             'master_data.projects.delete',
+        ],
+
+        // --- Add-on Pajak (tidak termasuk paket mana pun) --------------------
+
+        'tax_income' => [
+            'tax.profile.edit',
         ],
 
     ],
