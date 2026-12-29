@@ -14,6 +14,7 @@ use App\Modules\Sales\Requests\PostSalesInvoiceRequest;
 use App\Modules\Sales\Requests\SalesActionRequest;
 use App\Modules\Sales\Requests\StoreSalesInvoiceRequest;
 use App\Modules\Sales\Requests\UpdateSalesInvoiceRequest;
+use App\Modules\Sales\Requests\UpdateUntaxedReasonRequest;
 use App\Modules\Sales\Services\SalesInvoiceService;
 use App\Shared\Api\ApiResponse;
 use App\Shared\Api\ResolvesAdjacentRecords;
@@ -66,6 +67,11 @@ class SalesInvoiceController extends Controller
     public function update(UpdateSalesInvoiceRequest $request, int $id): JsonResponse
     {
         return $this->successResponse($this->service->update(SalesInvoice::query()->findOrFail($id), $request->validated()), 'Sales invoice updated successfully');
+    }
+
+    public function updateUntaxedReason(UpdateUntaxedReasonRequest $request, int $id): JsonResponse
+    {
+        return $this->successResponse($this->service->updateUntaxedReason(SalesInvoice::query()->findOrFail($id), $request->validated('untaxed_reason')), 'Sales invoice updated successfully');
     }
 
     public function destroy(DeleteTransactionRequest $request, int $id): JsonResponse

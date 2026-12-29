@@ -53,6 +53,7 @@ class StoreSalesInvoiceRequest extends FormRequest
             'exchange_rate' => ['nullable', 'numeric', 'gt:0'],
             'is_taxable' => ['nullable', 'boolean'],
             'tax_included' => ['nullable', 'boolean'],
+            'untaxed_reason' => ['nullable', 'string', 'max:255'],
             'header_discount_type' => ['nullable', 'in:percent,fixed_amount'],
             'header_discount_value' => ['nullable', 'numeric', 'min:0'],
             'applied_down_payment_amount' => ['nullable', 'numeric', 'min:0'],

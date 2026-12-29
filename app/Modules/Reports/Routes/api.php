@@ -77,6 +77,8 @@ Route::middleware(['auth:sanctum', 'company.access'])->prefix('reports')->group(
     Route::prefix('tax')->middleware('permission:reports.tax.view')->group(function () {
         Route::get('/output-vat', [TaxReportController::class, 'outputVat']);
         Route::get('/input-vat', [TaxReportController::class, 'inputVat']);
+        Route::get('/income-vat-difference', [TaxReportController::class, 'incomeVatDifference']);
+        Route::get('/income-vat-difference/documents', [TaxReportController::class, 'incomeVatDifferenceDocuments'])->name('reports.tax.income-vat-difference.documents');
         Route::get('/efaktur/sales', [EfakturExportController::class, 'sales'])->middleware('permission:reports.tax.export');
         Route::get('/efaktur/purchase', [EfakturExportController::class, 'purchase'])->middleware('permission:reports.tax.export');
     });
