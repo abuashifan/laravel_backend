@@ -23,7 +23,8 @@ class InputVatReportService
     {
         $rows = DB::connection('tenant')->table('vendor_bills as vb')
             ->leftJoin('contacts as c', 'c.id', '=', 'vb.vendor_id')
-            ->where('vb.is_taxable', '=', 1)
+            // PPN yang diisi manual tidak ditandai is_taxable, tetapi tetap masuk akun PPN.
+            ->where(fn ($q) => $q->where('vb.is_taxable', '=', 1)->orWhere('vb.tax_total', '>', 0))
             ->whereIn('vb.status', self::POSTED_STATUSES)
             ->when($filters['start_date'] ?? null, fn ($q, $v) => $q->whereDate('vb.bill_date', '>=', $v))
             ->when($filters['end_date'] ?? null, fn ($q, $v) => $q->whereDate('vb.bill_date', '<=', $v))

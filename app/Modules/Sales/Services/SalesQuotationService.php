@@ -4,6 +4,7 @@ namespace App\Modules\Sales\Services;
 
 use App\Modules\Sales\Models\SalesQuotation;
 use App\Modules\Sales\Services\Concerns\HandlesSalesDocuments;
+use App\Modules\Settings\Services\TaxService;
 use App\Shared\Api\AppliesListQuery;
 use App\Shared\Audit\AuditLogService;
 use App\Shared\DocumentNumbering\DocumentNumberService;
@@ -81,6 +82,7 @@ class SalesQuotationService
         return DB::connection('tenant')->transaction(function () use ($company, $data, $autoApprove) {
             $number = $this->documentNumberService->generate($company, DocumentType::SALES_QUOTATION, (string) $data['quotation_date']);
             $lines = $this->normalizeLines((array) $data['lines']);
+            $lines = app(TaxService::class)->applyToLines($lines, (bool) ($data['is_taxable'] ?? false), $data['quotation_date']);
             $totals = $this->calculationService->calculateDocument($lines, $data);
             $headerTotals = $totals;
             unset($headerTotals['lines']);
@@ -114,6 +116,7 @@ class SalesQuotationService
 
             $lines = $this->normalizeLines((array) ($data['lines'] ?? $quotation->lines()->get()->toArray()));
             $header = array_merge($quotation->toArray(), $data);
+            $lines = app(TaxService::class)->applyToLines($lines, (bool) ($data['is_taxable'] ?? $quotation->is_taxable), $data['quotation_date'] ?? $quotation->quotation_date);
             $totals = $this->calculationService->calculateDocument($lines, $header);
             $headerTotals = $totals;
             unset($headerTotals['lines']);

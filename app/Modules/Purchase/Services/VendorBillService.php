@@ -19,6 +19,7 @@ use App\Modules\Purchase\Models\VendorDepositAllocation;
 use App\Modules\Purchase\Models\VendorPayment;
 use App\Modules\Purchase\Models\VendorPaymentLine;
 use App\Modules\Purchase\Services\Concerns\HandlesPurchaseDocuments;
+use App\Modules\Settings\Services\TaxService;
 use App\Shared\Api\AppliesListQuery;
 use App\Shared\Audit\AuditLogService;
 use App\Shared\DocumentNumbering\DocumentNumberService;
@@ -118,6 +119,7 @@ class VendorBillService
             ]);
             $this->validateFixedAssetLines($lines);
             $lines = $this->withDraftPurchaseExpenseSnapshots($lines);
+            $lines = app(TaxService::class)->applyToLines($lines, (bool) ($data['is_taxable'] ?? false), $data['bill_date']);
             $totals = $this->calculationService->calculateDocument($lines, $data);
             $headerTotals = $totals;
             unset($headerTotals['lines']);
@@ -327,6 +329,7 @@ class VendorBillService
             ]);
             $this->validateFixedAssetLines($lines);
             $lines = $this->withDraftPurchaseExpenseSnapshots($lines);
+            $lines = app(TaxService::class)->applyToLines($lines, (bool) ($data['is_taxable'] ?? $bill->is_taxable), $data['bill_date'] ?? $bill->bill_date);
             $totals = $this->calculationService->calculateDocument($lines, array_merge($bill->toArray(), $data));
             $headerTotals = $totals;
             unset($headerTotals['lines']);
@@ -395,6 +398,7 @@ class VendorBillService
                 'vendor_id' => $goodsReceipt->vendor_id,
                 'purchase_order_id' => $goodsReceipt->purchase_order_id,
                 'goods_receipt_id' => $goodsReceipt->id,
+                'is_taxable' => PurchaseOrder::query()->whereKey($goodsReceipt->purchase_order_id)->where('is_taxable', true)->exists(),
                 'source_type' => 'goods_receipt',
                 'source_id' => $goodsReceipt->id,
                 'source_number' => $goodsReceipt->receipt_number,
@@ -790,6 +794,8 @@ class VendorBillService
     private function previewGrandTotal(array $data): float
     {
         $lines = $this->normalizePurchaseLines((array) $data['lines']);
+
+        $lines = app(TaxService::class)->applyToLines($lines, (bool) ($data['is_taxable'] ?? false), $data['bill_date']);
 
         return (float) $this->calculationService->calculateDocument($lines, $data)['grand_total'];
     }

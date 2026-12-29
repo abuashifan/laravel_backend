@@ -18,6 +18,7 @@ use App\Modules\Sales\Models\SalesReceipt;
 use App\Modules\Sales\Models\SalesReceiptLine;
 use App\Modules\Sales\Models\SalesReturn;
 use App\Modules\Sales\Services\Concerns\HandlesSalesDocuments;
+use App\Modules\Settings\Services\TaxService;
 use App\Shared\Api\AppliesListQuery;
 use App\Shared\Audit\AuditLogService;
 use App\Shared\DocumentNumbering\DocumentNumberService;
@@ -111,6 +112,7 @@ class SalesInvoiceService
                 'proforma_invoice_line_id' => $line['proforma_invoice_line_id'] ?? null,
             ]);
             $lines = $this->withDraftRevenueSnapshots($lines);
+            $lines = app(TaxService::class)->applyToLines($lines, (bool) ($data['is_taxable'] ?? false), $data['invoice_date']);
             $totals = $this->calculationService->calculateDocument($lines, $data);
             $headerTotals = $totals;
             unset($headerTotals['lines']);
@@ -272,6 +274,7 @@ class SalesInvoiceService
                 'revenue_account_id' => $line['revenue_account_id'] ?? null,
             ]);
             $lines = $this->withDraftRevenueSnapshots($lines);
+            $lines = app(TaxService::class)->applyToLines($lines, (bool) ($data['is_taxable'] ?? $invoice->is_taxable), $data['invoice_date'] ?? $invoice->invoice_date);
             $totals = $this->calculationService->calculateDocument($lines, array_merge($invoice->toArray(), $data));
             $headerTotals = $totals;
             unset($headerTotals['lines']);
@@ -344,6 +347,7 @@ class SalesInvoiceService
                 'delivery_order_id' => $deliveryOrder->id,
                 'sales_order_id' => $deliveryOrder->sales_order_id,
                 'customer_address' => $deliveryOrder->shipping_address,
+                'is_taxable' => $this->deliveryOrderIsTaxable($deliveryOrder),
                 'source_type' => 'delivery_order',
                 'source_id' => $deliveryOrder->id,
                 'source_number' => $deliveryOrder->delivery_number,
@@ -908,6 +912,7 @@ class SalesInvoiceService
     private function previewGrandTotal(array $data): float
     {
         $lines = $this->normalizeLines((array) $data['lines']);
+        $lines = app(TaxService::class)->applyToLines($lines, (bool) ($data['is_taxable'] ?? false), $data['invoice_date']);
         $totals = $this->calculationService->calculateDocument($lines, $data);
 
         return (float) $totals['grand_total'];
@@ -988,6 +993,17 @@ class SalesInvoiceService
         }
 
         return $lines;
+    }
+
+    /** Pengiriman tidak menyimpan tanda kena PPN; tandanya ikut dokumen sumber harga barisnya. */
+    private function deliveryOrderIsTaxable(DeliveryOrder $deliveryOrder): bool
+    {
+        return $deliveryOrder->lines->contains(function (DeliveryOrderLine $line): bool {
+            [$orderLine, $proformaLine] = $this->deliveryLinePricingSource($line);
+
+            return ($orderLine && SalesOrder::query()->whereKey($orderLine->sales_order_id)->where('is_taxable', true)->exists())
+                || ($proformaLine && ProformaInvoice::query()->whereKey($proformaLine->proforma_invoice_id)->where('is_taxable', true)->exists());
+        });
     }
 
     /**

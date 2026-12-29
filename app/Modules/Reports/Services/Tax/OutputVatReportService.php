@@ -25,7 +25,8 @@ class OutputVatReportService
     {
         $rows = DB::connection('tenant')->table('sales_invoices as si')
             ->leftJoin('contacts as c', 'c.id', '=', 'si.customer_id')
-            ->where('si.is_taxable', '=', 1)
+            // PPN yang diisi manual tidak ditandai is_taxable, tetapi tetap masuk akun PPN.
+            ->where(fn ($q) => $q->where('si.is_taxable', '=', 1)->orWhere('si.tax_total', '>', 0))
             ->whereIn('si.status', self::POSTED_STATUSES)
             ->when($filters['start_date'] ?? null, fn ($q, $v) => $q->whereDate('si.invoice_date', '>=', $v))
             ->when($filters['end_date'] ?? null, fn ($q, $v) => $q->whereDate('si.invoice_date', '<=', $v))

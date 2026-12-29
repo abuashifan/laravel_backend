@@ -8,6 +8,7 @@ use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\Sales\Models\SalesOrder;
 use App\Modules\Sales\Models\SalesQuotation;
 use App\Modules\Sales\Services\Concerns\HandlesSalesDocuments;
+use App\Modules\Settings\Services\TaxService;
 use App\Shared\Api\AppliesListQuery;
 use App\Shared\Audit\AuditLogService;
 use App\Shared\DocumentNumbering\DocumentNumberService;
@@ -120,6 +121,7 @@ class SalesOrderService
 
         return DB::connection('tenant')->transaction(function () use ($company, $data, $autoConfirm) {
             $lines = $this->normalizeLines((array) $data['lines'], fn (array $line): array => ['quotation_line_id' => $line['quotation_line_id'] ?? null]);
+            $lines = app(TaxService::class)->applyToLines($lines, (bool) ($data['is_taxable'] ?? false), $data['order_date']);
             $totals = $this->calculationService->calculateDocument($lines, $data);
             $headerTotals = $totals;
             unset($headerTotals['lines']);
@@ -152,6 +154,7 @@ class SalesOrderService
             // Dicek ulang di dalam transaksi: dokumen turunan bisa saja dibuat sejak pengecekan pertama.
             $this->guardEditable($order);
             $lines = $this->normalizeLines((array) ($data['lines'] ?? $order->lines()->get()->toArray()), fn (array $line): array => ['quotation_line_id' => $line['quotation_line_id'] ?? null]);
+            $lines = app(TaxService::class)->applyToLines($lines, (bool) ($data['is_taxable'] ?? $order->is_taxable), $data['order_date'] ?? $order->order_date);
             $totals = $this->calculationService->calculateDocument($lines, array_merge($order->toArray(), $data));
             $headerTotals = $totals;
             unset($headerTotals['lines']);

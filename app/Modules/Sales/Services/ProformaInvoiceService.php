@@ -6,6 +6,7 @@ use App\Modules\Sales\Models\ProformaInvoice;
 use App\Modules\Sales\Models\SalesOrder;
 use App\Modules\Sales\Models\SalesQuotation;
 use App\Modules\Sales\Services\Concerns\HandlesSalesDocuments;
+use App\Modules\Settings\Services\TaxService;
 use App\Shared\Api\AppliesListQuery;
 use App\Shared\Audit\AuditLogService;
 use App\Shared\DocumentNumbering\DocumentNumberService;
@@ -70,6 +71,7 @@ class ProformaInvoiceService
 
         return DB::connection('tenant')->transaction(function () use ($company, $data) {
             $lines = $this->normalizeLines((array) $data['lines']);
+            $lines = app(TaxService::class)->applyToLines($lines, (bool) ($data['is_taxable'] ?? false), $data['proforma_date']);
             $totals = $this->calculationService->calculateDocument($lines, $data);
             $headerTotals = $totals;
             unset($headerTotals['lines']);
@@ -88,6 +90,7 @@ class ProformaInvoiceService
             }
 
             $lines = $this->normalizeLines((array) ($data['lines'] ?? $proforma->lines()->get()->toArray()));
+            $lines = app(TaxService::class)->applyToLines($lines, (bool) ($data['is_taxable'] ?? $proforma->is_taxable), $data['proforma_date'] ?? $proforma->proforma_date);
             $totals = $this->calculationService->calculateDocument($lines, array_merge($proforma->toArray(), $data));
             $headerTotals = $totals;
             unset($headerTotals['lines']);
