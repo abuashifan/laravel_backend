@@ -127,7 +127,14 @@ class FixedAssetReportService
             ->map(function (FixedAsset $asset) use ($period, $yearStartPeriod, $cutoffDate): array {
                 $currentCost = (float) $asset->acquisition_cost;
                 $futureDisposals = $asset->disposals;
-                $accumulatedAsOf = $this->depreciationSum($asset, null, $period);
+                // Hitung mundur dari saldo sekarang, sama seperti harga perolehan. Menjumlah jadwal
+                // terposting saja menghilangkan akumulasi bawaan aset lama (impor saldo awal).
+                $accumulatedAsOf = round(
+                    (float) $asset->accumulated_depreciation
+                    + (float) $futureDisposals->sum('disposal_accumulated_depreciation_amount')
+                    - $this->depreciationAfter($asset, $period),
+                    2,
+                );
 
                 $costAsOf = round($currentCost + (float) $futureDisposals->sum('disposal_cost_amount'), 2);
 
@@ -154,14 +161,14 @@ class FixedAssetReportService
             });
     }
 
-    private function depreciationSum(FixedAsset $asset, ?string $from, string $to): float
+    private function depreciationSum(FixedAsset $asset, string $from, string $to): float
     {
-        $query = $asset->schedules()->where('status', 'posted')->where('period', '<=', $to);
-        if ($from !== null) {
-            $query->where('period', '>=', $from);
-        }
+        return (float) $asset->schedules()->where('status', 'posted')->whereBetween('period', [$from, $to])->sum('depreciation_amount');
+    }
 
-        return (float) $query->sum('depreciation_amount');
+    private function depreciationAfter(FixedAsset $asset, string $period): float
+    {
+        return (float) $asset->schedules()->where('status', 'posted')->where('period', '>', $period)->sum('depreciation_amount');
     }
 
     private function mappingAccountIds(array $keys): array

@@ -9,7 +9,9 @@ use App\Shared\Models\User;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password;
+use Laravel\Sanctum\PersonalAccessToken;
 use Throwable;
 
 /**
@@ -73,5 +75,35 @@ class PasswordResetController extends Controller
         }
 
         return $this->successResponse(null, 'Kata sandi diperbarui. Silakan masuk.');
+    }
+
+    /** Ganti kata sandi sendiri dari Preferensi Saya; wajib tahu kata sandi lama. */
+    public function change(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'current_password' => ['required', 'string'],
+            'new_password' => ['required', 'string', 'min:8', 'confirmed', 'different:current_password'],
+        ], [
+            'new_password.min' => 'Password baru minimal 8 karakter.',
+            'new_password.confirmed' => 'Password baru tidak cocok.',
+            'new_password.different' => 'Password baru harus berbeda dari password saat ini.',
+        ]);
+
+        /** @var User $user */
+        $user = $request->user();
+        if (! Hash::check($data['current_password'], (string) $user->password)) {
+            throw ApiException::make('CURRENT_PASSWORD_INVALID', 'Password saat ini salah.', 422, [
+                'current_password' => ['Password saat ini salah.'],
+            ]);
+        }
+
+        $user->forceFill(['password' => $data['new_password']])->save();
+        // Perangkat lain harus masuk ulang; sesi yang dipakai sekarang tetap jalan.
+        $current = $user->currentAccessToken();
+        $user->tokens()
+            ->when($current instanceof PersonalAccessToken, fn ($query) => $query->whereKeyNot($current->getKey()))
+            ->delete();
+
+        return $this->successResponse(null, 'Password berhasil diubah.');
     }
 }

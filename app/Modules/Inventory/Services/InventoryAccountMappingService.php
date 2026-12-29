@@ -164,7 +164,7 @@ class InventoryAccountMappingService
         return match ($key) {
             AccountMappingKey::INVENTORY_ASSET => ['asset'],
             AccountMappingKey::INVENTORY_COGS => ['expense'],
-            AccountMappingKey::INVENTORY_ADJUSTMENT_GAIN => ['revenue', 'equity'],
+            AccountMappingKey::INVENTORY_ADJUSTMENT_GAIN => ['revenue', 'expense', 'equity'],
             AccountMappingKey::INVENTORY_ADJUSTMENT_LOSS => ['expense'],
             AccountMappingKey::OPENING_BALANCE_EQUITY => ['equity'],
             AccountMappingKey::PURCHASE_INVENTORY_INTERIM => ['liability'],

@@ -112,16 +112,15 @@ class BudgetSubmissionService
             $query->where('department_id', (int) $filters['department_id']);
         }
 
-        // Default hanya versi aktif. Tanpa ini daftar menampilkan setiap versi lama
-        // dari setiap submission yang pernah direvisi, dan pengguna melihat duplikat
-        // yang tidak bisa dibedakan sekilas. Versi lama dilihat lewat riwayat versi,
-        // atau dengan mengirim `is_active=false` secara sadar.
-        if (array_key_exists('is_active', $filters) && $filters['is_active'] !== '') {
-            $wantsActive = filter_var($filters['is_active'], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
-            if ($wantsActive === true) {
-                $query->where('is_active', true);
-            }
-        } else {
+        // Default menyembunyikan versi lama (`superseded`). Tanpa ini setiap versi
+        // dari submission yang pernah direvisi ikut tampil sebagai duplikat yang tidak
+        // bisa dibedakan sekilas. Patokannya status, bukan `is_active`: draft dan
+        // pengajuan baru aktif setelah disetujui, tetapi tetap harus tampil di daftar.
+        // Versi lama dilihat lewat riwayat versi, atau dengan mengirim `is_active=false`.
+        $isActive = filter_var($filters['is_active'] ?? null, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+        if (! array_key_exists('is_active', $filters) || $filters['is_active'] === '' || $filters['is_active'] === null) {
+            $query->where('status', '!=', 'superseded');
+        } elseif ($isActive === true) {
             $query->where('is_active', true);
         }
 

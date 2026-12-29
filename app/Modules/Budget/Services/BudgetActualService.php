@@ -155,6 +155,12 @@ class BudgetActualService
         if (! empty($filters['account_ids'])) {
             $query->whereIn('jel.account_id', (array) $filters['account_ids']);
         }
+        if (empty($filters['account_id']) && empty($filters['account_ids']) && empty($filters['account_type']) && empty($filters['direction'])) {
+            // Hanya akun laba-rugi yang bisa dianggarkan. Kalau kas, utang, dan akun
+            // neraca lain ikut dijumlah, debit selalu menghapus kredit dan total
+            // realisasi selalu nol.
+            $query->whereIn('coa.account_type', [BudgetDirection::REVENUE, BudgetDirection::EXPENSE]);
+        }
 
         return $query;
     }

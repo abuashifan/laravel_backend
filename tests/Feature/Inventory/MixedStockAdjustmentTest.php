@@ -60,6 +60,32 @@ class MixedStockAdjustmentTest extends TenantTestCase
         $this->assertBalanceQuantity($product, 10.0);
     }
 
+    /** Setup bawaan memetakan selisih lebih ke akun beban "Selisih Persediaan" (5120). */
+    public function test_can_post_increase_when_gain_is_mapped_to_an_expense_account(): void
+    {
+        $account = ChartOfAccount::query()->create([
+            'account_code' => '5120',
+            'account_name' => 'Selisih Persediaan',
+            'account_type' => 'expense',
+            'normal_balance' => 'debit',
+            'is_active' => true,
+        ]);
+        AccountMapping::query()
+            ->where('mapping_key', AccountMappingKey::INVENTORY_ADJUSTMENT_GAIN)
+            ->update(['account_id' => $account->id]);
+        $product = $this->createStockProduct('SKU-EXP');
+
+        $adjustmentId = $this->createApprovedAdjustment([
+            $this->linePayload($product, 'increase', 10, 1000),
+        ]);
+
+        $this->patchJson('/api/inventory/stock-adjustments/'.$adjustmentId.'/post', [], $this->headers)
+            ->assertSuccessful();
+
+        $this->assertDatabaseHas('journal_entry_lines', ['account_id' => $account->id, 'credit' => 10000], 'tenant');
+        $this->assertBalanceQuantity($product, 10.0);
+    }
+
     public function test_can_post_adjustment_with_decrease_only_lines(): void
     {
         $product = $this->createStockProduct('SKU-OUT');

@@ -13,6 +13,7 @@ use App\Shared\Api\ApiErrorCode;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Subscription\StorageQuotaService;
 use App\Shared\Tenant\TenantContext;
+use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
@@ -759,10 +760,33 @@ class ImportBatchService
         $normalized = [];
 
         foreach ($columnMap as $field => $header) {
-            $normalized[$field] = trim((string) ($raw[$header] ?? ''));
+            $value = trim((string) ($raw[$header] ?? ''));
+            $normalized[$field] = str_ends_with((string) $field, '_date') ? $this->normalizeDateCell($value) : $value;
         }
 
         return $normalized;
+    }
+
+    /**
+     * Samakan bentuk tanggal ke DD/MM/YYYY yang diminta profil impor.
+     *
+     * Sel tanggal asli Excel terbaca sebagai nomor seri (46376), dan orang
+     * biasa menyalin tanggal dari berkas lain dalam bentuk itu. Bentuk
+     * YYYY-MM-DD juga tidak bermakna ganda. Selain keduanya dibiarkan apa
+     * adanya supaya validasi profil yang menilainya.
+     */
+    private function normalizeDateCell(string $value): string
+    {
+        // 20000 = tahun 1954, 80000 = tahun 2119.
+        if (preg_match('/^\d{5}(\.\d+)?$/', $value) && (int) $value >= 20000 && (int) $value <= 80000) {
+            return CarbonImmutable::create(1899, 12, 30)->addDays((int) $value)->format('d/m/Y');
+        }
+
+        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})(?:[ T][\d:.Z]*)?$/', $value, $m) && checkdate((int) $m[2], (int) $m[3], (int) $m[1])) {
+            return "{$m[3]}/{$m[2]}/{$m[1]}";
+        }
+
+        return $value;
     }
 
     /**

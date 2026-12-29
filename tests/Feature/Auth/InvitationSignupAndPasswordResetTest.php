@@ -180,6 +180,30 @@ class InvitationSignupAndPasswordResetTest extends TestCase
         $this->assertTrue(Hash::check('lama12345', $user->refresh()->password));
     }
 
+    public function test_user_can_change_their_own_password_and_other_devices_are_signed_out(): void
+    {
+        $user = User::factory()->create(['password' => 'kata-lama-1', 'status' => 'active']);
+        $user->createToken('hp lain');
+        $headers = ['Authorization' => 'Bearer '.$user->createToken('laptop')->plainTextToken];
+
+        $this->postJson('/api/auth/change-password', ['current_password' => 'salah', 'new_password' => 'kata-baru-1', 'new_password_confirmation' => 'kata-baru-1'], $headers)
+            ->assertStatus(422)
+            ->assertJsonPath('code', 'CURRENT_PASSWORD_INVALID')
+            ->assertJsonStructure(['errors' => ['current_password']]);
+        $this->assertTrue(Hash::check('kata-lama-1', $user->refresh()->password));
+
+        $this->postJson('/api/auth/change-password', ['current_password' => 'kata-lama-1', 'new_password' => 'kata-baru-1', 'new_password_confirmation' => 'kata-baru-1'], $headers)
+            ->assertOk();
+        $this->assertTrue(Hash::check('kata-baru-1', $user->refresh()->password));
+        $this->assertSame(['laptop'], $user->tokens()->pluck('name')->all());
+    }
+
+    public function test_change_password_requires_a_signed_in_user(): void
+    {
+        $this->postJson('/api/auth/change-password', ['current_password' => 'a', 'new_password' => 'kata-baru-1', 'new_password_confirmation' => 'kata-baru-1'])
+            ->assertUnauthorized();
+    }
+
     public function test_platform_admin_password_cannot_be_reset_through_the_client_door(): void
     {
         $admin = User::factory()->create(['email' => 'root@example.test', 'status' => 'active', 'is_platform_admin' => true, 'password' => 'lama12345']);
