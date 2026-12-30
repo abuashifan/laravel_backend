@@ -102,6 +102,10 @@ class ModuleBoundariesTest extends TestCase
         // dalam modul Budget persis kesalahan yang menghasilkan G4.
         // Preseden arah sebaliknya sudah ada: Reports → BudgetComparisonService.
         'Budget → App\\Modules\\Reports\\Services\\ReportQueryService',
+        // Omzet PPh dibaca dari query jurnal yang sama dengan Laba Rugi, dan jurnal pajaknya
+        // dibuat lewat pembangun jurnal sistem. Preseden keduanya ada di atas.
+        'Tax → App\\Modules\\Reports\\Services\\ReportQueryService',
+        'Tax → App\\Modules\\Journal\\Services\\SystemJournalBuilder',
         // Rencana impor data, Fase 1: aturan tunggal yang tidak boleh
         // dilanggar adalah importer WAJIB lewat service dokumen yang sudah
         // ada, bukan menulis model langsung -- lihat
