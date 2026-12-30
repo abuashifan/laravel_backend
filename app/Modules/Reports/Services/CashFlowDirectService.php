@@ -3,6 +3,7 @@
 namespace App\Modules\Reports\Services;
 
 use App\Modules\MasterData\Models\ChartOfAccount;
+use App\Shared\Reports\ClosingEntries;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 
@@ -360,6 +361,8 @@ class CashFlowDirectService
             ->join('journal_entries as je', 'je.id', '=', 'jel.journal_entry_id')
             ->where('je.status', '=', 'posted')
             ->where('je.is_obsolete', '=', 0);
+        // Tidak menyentuh kas, tetapi Jembatan Akrual ke Kas memakai query ini untuk akun pendapatan.
+        ClosingEntries::exclude($query);
 
         if ($this->visibilityService) {
             $query->whereIn('je.status', (array) config('report_visibility.reportable_journal_statuses', ['posted']));

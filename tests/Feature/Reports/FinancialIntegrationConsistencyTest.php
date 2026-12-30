@@ -208,19 +208,16 @@ class FinancialIntegrationConsistencyTest extends JournalTestCase
             (float) $re['beginning_retained_earnings'] + (float) $re['net_income'],
             (float) $re['ending_retained_earnings'],
         );
-        // Neraca "laba tahun berjalan" (kumulatif P/L s/d asOf) == laba ditahan akhir.
-        $this->assertSame((float) $re['ending_retained_earnings'], (float) $bs['totals']['current_year_profit_or_loss']);
+        // Neraca memisahkan laba tahun ini dari laba tahun lama yang belum ditutup; jumlahnya = saldo laba.
+        $this->assertSame((float) $re['net_income'], (float) $bs['totals']['current_year_profit_or_loss']);
+        $this->assertSame((float) $re['beginning_retained_earnings'], (float) $bs['totals']['prior_years_profit_or_loss']);
 
         // --- Equity changes ties to balance sheet equity ---
         $capRow = collect($eq['rows'])->firstWhere('account_code', '3000');
         $this->assertSame(5000000.0, (float) $capRow['closing_balance']);
         $earnRow = collect($eq['rows'])->firstWhere('is_current_earnings', true);
         $this->assertSame((float) $re['net_income'], (float) $earnRow['movement']);
-        // total_equity Neraca = ekuitas closing (akun + laba berjalan) + laba ditahan awal (belum di akun ekuitas).
-        $this->assertSame(
-            (float) $bs['totals']['total_equity'],
-            (float) $eq['totals']['closing_total'] + (float) $re['beginning_retained_earnings'],
-        );
+        $this->assertSame((float) $bs['totals']['total_equity'], (float) $eq['totals']['closing_total']);
 
         // --- Direct vs indirect cash flow ---
         $this->assertSame((float) $cfInd['summary']['net_cash_flow'], (float) $cfDir['summary']['net_cash_flow']);

@@ -6,6 +6,7 @@ use App\Modules\CashBank\Models\WorkspaceDisbursement;
 use App\Modules\CashBank\Models\WorkspaceDisbursementTranche as Tranche;
 use App\Shared\Models\Company;
 use App\Shared\Models\TenantDatabase;
+use App\Shared\Reports\ClosingEntries;
 use App\Shared\Tenant\TenantConnectionManager;
 use App\Shared\Tenant\TenantProductService;
 use App\Shared\Workspace\ActivityAccountingGateway;
@@ -73,10 +74,10 @@ class WorkspaceActivityAccountingGateway implements ActivityAccountingGateway
             $linked = collect($expected);
 
             // Biaya per jurnal posted dari akun beban: debit dikurangi kredit.
-            $expense = fn () => DB::connection('tenant')->table('journal_entry_lines as l')
+            $expense = fn () => ClosingEntries::exclude(DB::connection('tenant')->table('journal_entry_lines as l')
                 ->join('journal_entries as j', 'j.id', '=', 'l.journal_entry_id')
                 ->join('chart_of_accounts as a', 'a.id', '=', 'l.account_id')
-                ->where('j.status', 'posted')->where('a.account_type', 'expense');
+                ->where('j.status', 'posted')->where('a.account_type', 'expense'), 'j');
             $inRange = $expense()->whereBetween('j.journal_date', [$from, $to])
                 ->groupBy('j.id', 'j.journal_number', 'j.journal_date', 'j.description', 'j.source_type', 'j.source_number')
                 ->orderBy('j.journal_date')->orderBy('j.id')

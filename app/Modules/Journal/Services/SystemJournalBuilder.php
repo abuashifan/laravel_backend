@@ -22,10 +22,11 @@ class SystemJournalBuilder
     /**
      * @param  array{source_type:string,source_id:int|string,journal_date:string,description:string,source_number?:string,source_revision?:int,source_module?:string}  $data
      * @param  array<array{account_id:int,debit:float,credit:float,description?:string,line_order?:int}>  $lines
+     * @param  bool  $allowInactive  Jurnal penutup harus bisa menolkan akun, departemen, dan proyek yang sudah tidak aktif.
      */
-    public function create(array $data, array $lines): JournalEntry
+    public function create(array $data, array $lines, bool $allowInactive = false): JournalEntry
     {
-        $validation = $this->validationService->validateLines($lines);
+        $validation = $allowInactive ? $this->validationService->validateBalanced($lines) : $this->validationService->validateLines($lines);
 
         if (! $validation['valid']) {
             $errors = $validation['errors'];

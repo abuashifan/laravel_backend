@@ -3,6 +3,7 @@
 namespace App\Modules\Reports\Services;
 
 use App\Modules\MasterData\Models\ChartOfAccount;
+use App\Shared\Reports\ClosingEntries;
 use App\Shared\Reports\Data\LedgerAccountSummaryData;
 use App\Shared\Reports\Data\LedgerFilter;
 use App\Shared\Reports\Data\LedgerLineData;
@@ -376,6 +377,7 @@ class GeneralLedgerQueryService
             if ($filter->endDate) {
                 $query->whereDate('je.journal_date', '<=', $filter->endDate);
             }
+            ClosingEntries::onlyBefore($query, $filter->endDate);
         }
 
         if ($filter->departmentId !== null) {

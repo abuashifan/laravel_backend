@@ -2,6 +2,7 @@
 
 namespace App\Modules\Reports\Services;
 
+use App\Shared\Reports\ClosingEntries;
 use App\Shared\Reports\Data\LedgerFilter;
 use App\Shared\Reports\Data\TrialBalanceAccountData;
 use App\Shared\Reports\Data\TrialBalanceFilter;
@@ -80,6 +81,7 @@ class TrialBalanceService
         if ($filter->endDate) {
             $q->whereDate('je.journal_date', '<=', $filter->endDate);
         }
+        ClosingEntries::onlyBefore($q, $filter->endDate);
 
         return $this->sumLinesByAccount($q);
     }

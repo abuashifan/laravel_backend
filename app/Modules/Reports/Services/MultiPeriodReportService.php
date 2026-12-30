@@ -87,6 +87,7 @@ class MultiPeriodReportService
                 'total_equity' => (float) ($result['totals']['total_equity'] ?? 0),
                 'total_liabilities_and_equity' => (float) ($result['totals']['total_liabilities_and_equity'] ?? 0),
                 'current_year_profit_or_loss' => (float) ($result['totals']['current_year_profit_or_loss'] ?? 0),
+                'prior_years_profit_or_loss' => (float) ($result['totals']['prior_years_profit_or_loss'] ?? 0),
                 'is_balanced' => (bool) ($result['totals']['is_balanced'] ?? false),
             ];
         }

@@ -2,26 +2,26 @@
 
 namespace App\Modules\Reports\Services;
 
+use App\Modules\MasterData\Models\AccountMapping;
+use App\Shared\AccountMapping\AccountMappingKey;
+use App\Shared\Reports\ClosingEntries;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 
 /**
  * Laba Ditahan (Fase 9 T9.1).
  *
- * Definisi konsisten dengan Neraca (BalanceSheetService::calculateCurrentYearProfitLoss):
- * laba/rugi = Σ signedAmount(revenue) − Σ signedAmount(expense) atas jurnal posted.
- *  - beginning_retained_earnings = akumulasi laba/rugi seluruh periode SEBELUM start_date
- *    (laba ditahan awal / saldo tahun-tahun sebelumnya).
- *  - net_income = laba/rugi dalam periode [start_date, end_date].
- *  - ending_retained_earnings = beginning + net_income.
- *
- * Tidak mengasumsikan closing entries: laba ditahan diturunkan langsung dari akumulasi
- * P/L (audit-safe & internally consistent dengan Neraca yang memisahkan "Laba Tahun Berjalan").
+ * Saldo laba = saldo akun Laba Ditahan + laba/rugi yang belum dipindahkan ke sana.
+ * Jurnal penutup tahun hanya memindahkan angka di antara keduanya, jadi laporan ini
+ * sama sebelum dan sesudah tahun ditutup:
+ *  - beginning_retained_earnings = saldo laba sebelum start_date.
+ *  - net_income = laba/rugi dalam periode (sama dengan Laba Rugi).
+ *  - other_changes = perubahan langsung di akun Laba Ditahan (saldo awal, dividen, koreksi).
+ *  - ending_retained_earnings = jumlah ketiganya = bagian saldo laba di Neraca per end_date.
  */
 class RetainedEarningsService
 {
     public function __construct(
-        private readonly LedgerBalanceCalculator $balanceCalculator,
         private readonly ?ReportVisibilityService $visibilityService = null,
     ) {}
 
@@ -34,9 +34,12 @@ class RetainedEarningsService
         $start = (string) $filters['start_date'];
         $end = (string) $filters['end_date'];
 
-        $beginning = $this->profitLossUpTo($filters, $start, inclusive: false);
-        $ending = $this->profitLossUpTo($filters, $end, inclusive: true);
-        $netIncome = $ending - $beginning;
+        $beginning = $this->unclosedProfit($filters, before: $start) + $this->accountBalance($filters, before: $start);
+        $ending = $this->unclosedProfit($filters, upTo: $end) + $this->accountBalance($filters, upTo: $end);
+        $netIncome = $this->sum(
+            ClosingEntries::exclude($this->profitLossLines($filters))
+                ->whereDate('je.journal_date', '>=', $start)->whereDate('je.journal_date', '<=', $end),
+        );
 
         return [
             'valid' => true,
@@ -48,40 +51,62 @@ class RetainedEarningsService
             ],
             'beginning_retained_earnings' => round($beginning, 2),
             'net_income' => round($netIncome, 2),
+            'other_changes' => round($ending - $beginning - $netIncome, 2) + 0.0,
             'ending_retained_earnings' => round($ending, 2),
         ];
     }
 
     /**
-     * Akumulasi laba/rugi (revenue − expense) untuk jurnal posted s/d tanggal batas.
+     * Laba/rugi yang belum dipindahkan ke Laba Ditahan, sebelum atau sampai dengan suatu tanggal.
      *
      * @param  array<string,mixed>  $filters
      */
-    private function profitLossUpTo(array $filters, string $boundary, bool $inclusive): float
+    public function unclosedProfit(array $filters, ?string $before = null, ?string $upTo = null): float
     {
-        $query = $this->applyDimensionFilters($this->baseReportableJournalLineQuery(), $filters)
-            ->join('chart_of_accounts as coa', 'coa.id', '=', 'jel.account_id')
-            ->whereIn('coa.account_type', ['revenue', 'expense'])
-            ->whereDate('je.journal_date', $inclusive ? '<=' : '<', $boundary)
-            ->select(['coa.account_type', 'coa.normal_balance', 'jel.debit', 'jel.credit'])
-            ->get();
-
-        $revenue = 0.0;
-        $expense = 0.0;
-
-        foreach ($query as $r) {
-            $amount = $this->balanceCalculator->signedAmount((float) ($r->debit ?? 0), (float) ($r->credit ?? 0), (string) $r->normal_balance);
-            if ((string) $r->account_type === 'revenue') {
-                $revenue += $amount;
-            } else {
-                $expense += $amount;
-            }
-        }
-
-        return $revenue - $expense;
+        return $this->sum($this->bounded($this->profitLossLines($filters), $before, $upTo));
     }
 
-    private function baseReportableJournalLineQuery(): Builder
+    /**
+     * @param  array<string,mixed>  $filters
+     */
+    private function accountBalance(array $filters, ?string $before = null, ?string $upTo = null): float
+    {
+        $accountId = AccountMapping::query()->where('mapping_key', AccountMappingKey::CLOSING_RETAINED_EARNINGS)->value('account_id');
+
+        return $accountId
+            ? $this->sum($this->bounded($this->lines($filters)->where('jel.account_id', (int) $accountId), $before, $upTo))
+            : 0.0;
+    }
+
+    private function bounded(Builder $query, ?string $before, ?string $upTo): Builder
+    {
+        return $before !== null
+            ? $query->whereDate('je.journal_date', '<', $before)
+            : ClosingEntries::onlyBefore($query->whereDate('je.journal_date', '<=', (string) $upTo), $upTo);
+    }
+
+    /** Kredit dikurangi debit: laba dan saldo Laba Ditahan bernilai positif. */
+    private function sum(Builder $query): float
+    {
+        $row = $query->selectRaw('COALESCE(SUM(jel.credit), 0) - COALESCE(SUM(jel.debit), 0) as amount')->first();
+
+        return (float) ($row->amount ?? 0);
+    }
+
+    /**
+     * @param  array<string,mixed>  $filters
+     */
+    private function profitLossLines(array $filters): Builder
+    {
+        return $this->lines($filters)
+            ->join('chart_of_accounts as coa', 'coa.id', '=', 'jel.account_id')
+            ->whereIn('coa.account_type', ['revenue', 'expense']);
+    }
+
+    /**
+     * @param  array<string,mixed>  $filters
+     */
+    private function lines(array $filters): Builder
     {
         $query = DB::connection('tenant')->table('journal_entry_lines as jel')
             ->join('journal_entries as je', 'je.id', '=', 'jel.journal_entry_id')
@@ -91,15 +116,6 @@ class RetainedEarningsService
         if ($this->visibilityService) {
             $query->whereIn('je.status', (array) config('report_visibility.reportable_journal_statuses', ['posted']));
         }
-
-        return $query;
-    }
-
-    /**
-     * @param  array<string,mixed>  $filters
-     */
-    private function applyDimensionFilters(Builder $query, array $filters): Builder
-    {
         if (! empty($filters['department_id'])) {
             $query->where('jel.department_id', '=', (int) $filters['department_id']);
         }

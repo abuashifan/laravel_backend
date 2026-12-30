@@ -3,6 +3,7 @@
 namespace App\Modules\Reports\Services;
 
 use App\Modules\MasterData\Models\ChartOfAccount;
+use App\Shared\Reports\ClosingEntries;
 use App\Shared\Reports\Data\BalanceSheetFilter;
 use App\Shared\Reports\Data\LedgerFilter;
 use Carbon\Carbon;
@@ -15,6 +16,7 @@ class BalanceSheetService
     public function __construct(
         private readonly LedgerBalanceCalculator $balanceCalculator,
         private readonly LedgerFilterValidator $filterValidator,
+        private readonly ReportPeriodResolver $periodResolver,
         private readonly ?ReportVisibilityService $visibilityService = null,
     ) {}
 
@@ -42,9 +44,11 @@ class BalanceSheetService
         }
 
         $totalsByAccount = $this->getTotalsByAccount($filter, $asOf);
-        $currentYearProfitLoss = $this->calculateCurrentYearProfitLoss($filter, $asOf);
+        $yearStart = $this->periodResolver->fiscalYearStart($asOf);
+        $currentYearProfitLoss = $this->calculateProfitLoss($filter, $asOf, from: $yearStart);
+        $priorYearsProfitLoss = $this->calculateProfitLoss($filter, $asOf, before: $yearStart);
 
-        $sections = $this->buildSections($filter, $totalsByAccount, $currentYearProfitLoss);
+        $sections = $this->buildSections($filter, $totalsByAccount, $currentYearProfitLoss, $priorYearsProfitLoss);
 
         $totalAssets = (float) ($sections['__totals']['asset'] ?? 0);
         $totalLiabilities = (float) ($sections['__totals']['liability'] ?? 0);
@@ -66,6 +70,7 @@ class BalanceSheetService
                 'total_equity' => $totalEquity,
                 'total_liabilities_and_equity' => $totalLiabilitiesAndEquity,
                 'current_year_profit_or_loss' => $currentYearProfitLoss,
+                'prior_years_profit_or_loss' => $priorYearsProfitLoss,
                 'difference' => $difference,
                 'is_balanced' => $isBalanced,
             ],
@@ -80,7 +85,7 @@ class BalanceSheetService
         $query = $this->applyDimensionFilters($this->baseReportableJournalLineQuery(), $filter)
             ->join('chart_of_accounts as coa', 'coa.id', '=', 'jel.account_id')
             ->whereIn('coa.account_type', ['asset', 'liability', 'equity'])
-            ->whereDate('je.journal_date', '<=', $asOfDate)
+            ->tap(fn (Builder $q) => $this->upTo($q, $asOfDate))
             ->select([
                 'coa.id as account_id',
                 'coa.account_code',
@@ -130,12 +135,18 @@ class BalanceSheetService
         return $map;
     }
 
-    public function calculateCurrentYearProfitLoss(BalanceSheetFilter $filter, string $asOfDate): float
+    /**
+     * Laba/rugi yang belum dipindahkan ke Laba Ditahan. Tahun yang sudah ditutup menjadi nol
+     * dengan sendirinya karena jurnal penutupnya ikut terbaca setelah tanggal penutupan.
+     */
+    public function calculateProfitLoss(BalanceSheetFilter $filter, string $asOfDate, ?string $from = null, ?string $before = null): float
     {
         $query = $this->applyDimensionFilters($this->baseReportableJournalLineQuery(), $filter)
             ->join('chart_of_accounts as coa', 'coa.id', '=', 'jel.account_id')
             ->whereIn('coa.account_type', ['revenue', 'expense'])
-            ->whereDate('je.journal_date', '<=', $asOfDate)
+            ->tap(fn (Builder $q) => $this->upTo($q, $asOfDate))
+            ->when($from, fn (Builder $q) => $q->whereDate('je.journal_date', '>=', $from))
+            ->when($before, fn (Builder $q) => $q->whereDate('je.journal_date', '<', $before))
             ->select([
                 'coa.account_type',
                 'coa.normal_balance',
@@ -163,11 +174,16 @@ class BalanceSheetService
         return $totalRevenue - $totalExpense;
     }
 
+    private function upTo(Builder $query, string $asOfDate): void
+    {
+        ClosingEntries::onlyBefore($query->whereDate('je.journal_date', '<=', $asOfDate), $asOfDate);
+    }
+
     /**
      * @param  array<int,array{account:array,debit:float,credit:float,amount:float}>  $totalsByAccount
      * @return array<string,array>
      */
-    public function buildSections(BalanceSheetFilter $filter, array $totalsByAccount, float $currentYearProfitLoss): array
+    public function buildSections(BalanceSheetFilter $filter, array $totalsByAccount, float $currentYearProfitLoss, float $priorYearsProfitLoss = 0.0): array
     {
         $movementAccountIds = array_keys($totalsByAccount);
 
@@ -256,27 +272,34 @@ class BalanceSheetService
             $sections['__totals'][$accountType] += $amount;
         }
 
-        // Current year profit/loss line in equity section
-        $plRow = [
-            'account_id' => null,
-            'account_code' => null,
-            'account_name' => 'Laba / Rugi Tahun Berjalan',
-            'account_type' => 'equity',
-            'normal_balance' => 'credit',
-            'debit' => 0.0,
-            'credit' => 0.0,
-            'amount' => $currentYearProfitLoss,
-            'is_active' => true,
-            'is_system_generated' => true,
-        ];
-
-        if ($filter->groupBy === 'none') {
-            $pushAccount('accounts', 'Akun', $plRow);
-        } else {
-            $pushAccount('equity', 'Ekuitas', $plRow);
+        // Laba yang belum dipindahkan ke akun Laba Ditahan tampil sebagai baris sendiri.
+        $profitRows = ['Laba / Rugi Tahun Berjalan' => $currentYearProfitLoss];
+        if (abs($priorYearsProfitLoss) >= 0.005) {
+            $profitRows = ['Laba / Rugi Tahun Sebelumnya (belum ditutup)' => $priorYearsProfitLoss] + $profitRows;
         }
 
-        $sections['__totals']['equity'] += $currentYearProfitLoss;
+        foreach ($profitRows as $name => $amount) {
+            $plRow = [
+                'account_id' => null,
+                'account_code' => null,
+                'account_name' => $name,
+                'account_type' => 'equity',
+                'normal_balance' => 'credit',
+                'debit' => 0.0,
+                'credit' => 0.0,
+                'amount' => $amount,
+                'is_active' => true,
+                'is_system_generated' => true,
+            ];
+
+            if ($filter->groupBy === 'none') {
+                $pushAccount('accounts', 'Akun', $plRow);
+            } else {
+                $pushAccount('equity', 'Ekuitas', $plRow);
+            }
+
+            $sections['__totals']['equity'] += $amount;
+        }
 
         // Ensure deterministic section ordering
         if ($filter->groupBy === 'none') {

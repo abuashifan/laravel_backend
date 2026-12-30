@@ -41,6 +41,8 @@ class ModuleBoundariesTest extends TestCase
         'Accounting → App\\Modules\\Reports\\Services\\ProfitLossService',
         'Accounting → App\\Modules\\Reports\\Services\\TrialBalanceService',
         'Accounting → App\\Modules\\FixedAssets\\Services\\FixedAssetService',
+        // Jurnal penutup tahun buku dibuat lewat pembangun jurnal sistem yang sama dengan modul lain.
+        'Accounting → App\\Modules\\Journal\\Services\\SystemJournalBuilder',
         'CashBank → App\\Modules\\Reports\\Services\\LedgerBalanceCalculator',
         'Inventory → App\\Modules\\Purchase\\Services\\PurchaseAccountResolverService',
         'Inventory → App\\Modules\\Settings\\Services\\CompanySettingService',
