@@ -376,7 +376,7 @@ class SalesInvoiceService
                 'delivery_order_id' => $deliveryOrder->id,
                 'sales_order_id' => $deliveryOrder->sales_order_id,
                 'customer_address' => $deliveryOrder->shipping_address,
-                'is_taxable' => $this->deliveryOrderIsTaxable($deliveryOrder),
+                ...$this->deliveryOrderTaxChoice($deliveryOrder),
                 'source_type' => 'delivery_order',
                 'source_id' => $deliveryOrder->id,
                 'source_number' => $deliveryOrder->delivery_number,
@@ -1024,15 +1024,22 @@ class SalesInvoiceService
         return $lines;
     }
 
-    /** Pengiriman tidak menyimpan tanda kena PPN; tandanya ikut dokumen sumber harga barisnya. */
-    private function deliveryOrderIsTaxable(DeliveryOrder $deliveryOrder): bool
+    /**
+     * Pengiriman tidak menyimpan pilihan PPN; pilihannya ikut dokumen sumber harga barisnya.
+     *
+     * @return array{is_taxable: bool, tax_included: bool}
+     */
+    private function deliveryOrderTaxChoice(DeliveryOrder $deliveryOrder): array
     {
-        return $deliveryOrder->lines->contains(function (DeliveryOrderLine $line): bool {
+        foreach ($deliveryOrder->lines as $line) {
             [$orderLine, $proformaLine] = $this->deliveryLinePricingSource($line);
+            $source = $orderLine ? SalesOrder::query()->find($orderLine->sales_order_id) : ($proformaLine ? ProformaInvoice::query()->find($proformaLine->proforma_invoice_id) : null);
+            if ($source?->is_taxable) {
+                return ['is_taxable' => true, 'tax_included' => (bool) $source->tax_included];
+            }
+        }
 
-            return ($orderLine && SalesOrder::query()->whereKey($orderLine->sales_order_id)->where('is_taxable', true)->exists())
-                || ($proformaLine && ProformaInvoice::query()->whereKey($proformaLine->proforma_invoice_id)->where('is_taxable', true)->exists());
-        });
+        return ['is_taxable' => false, 'tax_included' => false];
     }
 
     /**

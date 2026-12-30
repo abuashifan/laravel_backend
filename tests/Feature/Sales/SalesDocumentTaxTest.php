@@ -192,6 +192,121 @@ class SalesDocumentTaxTest extends SalesTestCase
         $this->assertEquals([23013.6, 237000.0], [(float) $invoice->tax_total, (float) $invoice->grand_total]);
     }
 
+    /** Contoh pemilik: 16.000 sudah termasuk PPN, jadi pendapatannya 14.414,41 dan pembeli tetap membayar 16.000. */
+    public function test_price_that_already_includes_tax(): void
+    {
+        $this->discountAccount();
+        $id = $this->invoice(['is_taxable' => true, 'tax_included' => true], ['quantity' => 1, 'unit_price' => 16000, 'tax_id' => $this->ppn], '2026-05-20');
+        $invoice = SalesInvoice::query()->with('lines')->findOrFail($id);
+        $this->assertTrue($invoice->tax_included);
+        $this->assertEquals([14414.41, 1585.59, 16000.0, 16000.0], $this->amounts($invoice));
+        $this->assertEquals([16000.0, 14414.41, 1585.59], [(float) $invoice->lines[0]->unit_price, (float) $invoice->lines[0]->subtotal_after_discount, (float) $invoice->lines[0]->tax_amount]);
+
+        // Pilihan masih bisa diubah selama draft, dan perubahan lain tidak menghapusnya.
+        $line = ['quantity' => 1, 'unit_price' => 16000, 'tax_id' => $this->ppn];
+        $this->patchJson('/api/sales/invoices/'.$id, $this->payload(['is_taxable' => true, 'tax_included' => false], $line, '2026-05-20'), $this->ctx['headers'])->assertOk();
+        $this->assertEquals([16000.0, 1760.0, 17760.0, 17760.0], $this->amounts($invoice->refresh()));
+        $this->patchJson('/api/sales/invoices/'.$id, $this->payload(['is_taxable' => true, 'tax_included' => true], $line, '2026-05-20'), $this->ctx['headers'])->assertOk();
+        $this->patchJson('/api/sales/invoices/'.$id, $this->payload(['notes' => 'x'], $line, '2026-05-20'), $this->ctx['headers'])->assertOk();
+        $this->assertEquals([14414.41, 1585.59, 16000.0, 16000.0], $this->amounts($invoice->refresh()));
+
+        $this->patchJson('/api/sales/invoices/'.$id.'/post', [], $this->ctx['headers'])->assertOk();
+        $this->assertEquals([[16000.0, 0.0], [0.0, 14414.41], [0.0, 1585.59]], $this->journal($id));
+        $report = $this->getJson('/api/reports/tax/output-vat?start_date=2026-05-01&end_date=2026-05-31', $this->ctx['headers'])->assertOk()->json('data.totals');
+        $this->assertEquals([14414.41, 1585.59, 16000.0], [$report['dpp'], $report['ppn'], $report['total']]);
+        $this->assertSame([['14414', '1586', '16000', $invoice->invoice_number, '']], array_map(fn (array $row): array => array_slice($row, 6), app(EfakturSalesExportService::class)->export([])['rows']));
+
+        // Tanpa PPN pilihannya tidak berarti apa-apa, jadi tidak disimpan.
+        $untaxed = SalesInvoice::query()->findOrFail($this->invoice(['is_taxable' => false, 'tax_included' => true], ['unit_price' => 16000], '2026-05-20'));
+        $this->assertFalse($untaxed->tax_included);
+        $this->assertEquals([32000.0, 0.0, 32000.0, 32000.0], $this->amounts($untaxed));
+    }
+
+    public function test_discounts_on_prices_that_already_include_tax(): void
+    {
+        $this->discountAccount();
+        // 10 x 11.100 diskon baris 10% = 99.900; diskon dokumen 9.900 = 90.000 dibayar.
+        $line = ['quantity' => 10, 'unit_price' => 11100, 'discount_type' => 'percent', 'discount_value' => 10, 'tax_id' => $this->ppn];
+        $id = $this->invoice(['is_taxable' => true, 'tax_included' => true, 'header_discount_type' => 'fixed_amount', 'header_discount_value' => 9900], $line, '2026-05-20');
+        $invoice = SalesInvoice::query()->with('lines')->findOrFail($id);
+        $this->assertEquals([81081.08, 8918.92, 90000.0, 90000.0], $this->amounts($invoice));
+        // Diskon dicatat tanpa PPN: 11.100 / 1,11 = 10.000 dan 9.900 / 1,11 = 8.918,92.
+        $this->assertEquals([100000.0, 10000.0, 8918.92], [(float) $invoice->subtotal_before_discount, (float) $invoice->line_discount_total, (float) $invoice->header_discount_amount]);
+        $this->patchJson('/api/sales/invoices/'.$id.'/post', [], $this->ctx['headers'])->assertOk();
+        $this->assertEquals([[90000.0, 0.0], [0.0, 100000.0], [18918.92, 0.0], [0.0, 8918.92]], $this->journal($id));
+
+        // Diskon persen memotong harga yang diketik juga.
+        $id = $this->invoice(['is_taxable' => true, 'tax_included' => true, 'header_discount_type' => 'percent', 'header_discount_value' => 10], ['quantity' => 1, 'unit_price' => 111000, 'tax_id' => $this->ppn], '2026-05-20');
+        $this->assertEquals([90000.0, 9900.0, 99900.0, 99900.0], $this->amounts(SalesInvoice::query()->findOrFail($id)));
+    }
+
+    public function test_included_price_with_lpg_and_untaxed_goods_in_one_invoice(): void
+    {
+        $lpg = $this->lpg();
+        $payload = $this->payload(['is_taxable' => true, 'tax_included' => true], ['product_id' => $lpg, 'quantity' => 100, 'unit_price' => 14000], '2026-05-20');
+        $payload['lines'][] = ['description' => 'LPG 12 kg', 'quantity' => 3, 'unit_price' => 222000, 'tax_id' => $this->ppn];
+        $payload['lines'][] = ['description' => 'Beras', 'quantity' => 1, 'unit_price' => 50000];
+        $id = $this->postJson('/api/sales/invoices', $payload, $this->ctx['headers'])->assertCreated()->json('data.id');
+        $invoice = SalesInvoice::query()->with('lines')->findOrFail($id);
+        // LPG 3 kg tetap dari selisih 125.000 x 1,1/101,1 = 1.360,04; 12 kg 666.000 x 11/111 = 66.000.
+        $this->assertEquals([1360.04, 66000.0, 0.0], $invoice->lines->map(fn ($l) => (float) $l->tax_amount)->all());
+        $this->assertEquals([2048639.96, 67360.04, 2116000.0, 2116000.0], $this->amounts($invoice));
+        $this->assertEquals(725000.0, (float) $invoice->tax_base_total);
+        $this->patchJson('/api/sales/invoices/'.$id.'/post', [], $this->ctx['headers'])->assertOk();
+        $this->assertEquals([2116000.0, 2116000.0], [array_sum(array_column($this->journal($id), 0)), array_sum(array_column($this->journal($id), 1))]);
+    }
+
+    public function test_included_price_follows_the_document_chain_and_its_return(): void
+    {
+        $quotation = $this->postJson('/api/sales/quotations', ['customer_id' => $this->customer, 'quotation_date' => '2026-05-20', 'is_taxable' => true, 'tax_included' => true, 'lines' => [
+            ['description' => 'Jasa', 'quantity' => 3, 'unit_price' => 16000, 'tax_id' => $this->ppn],
+        ]], $this->ctx['headers'])->assertCreated()->json('data');
+        foreach (['submit', 'approve', 'accept'] as $action) {
+            $this->patchJson('/api/sales/quotations/'.$quotation['id'].'/'.$action, [], $this->ctx['headers']);
+        }
+        $order = $this->postJson('/api/sales/orders/from-quotation/'.$quotation['id'], ['order_date' => '2026-05-20'], $this->ctx['headers'])->assertCreated()->json('data');
+        $this->assertSame([true, true], [$quotation['tax_included'], $order['tax_included']]);
+        $this->assertEquals([48000.0, 48000.0], [$quotation['grand_total'], $order['grand_total']]);
+
+        $delivery = $this->postJson('/api/sales/delivery-orders/from-sales-order/'.$order['id'], ['delivery_date' => '2026-05-21'], $this->ctx['headers'])->assertCreated()->json('data');
+        if ($delivery['status'] !== 'delivered') {
+            $this->patchJson('/api/sales/delivery-orders/'.$delivery['id'].'/deliver', [], $this->ctx['headers'])->assertOk();
+        }
+        $invoice = $this->postJson('/api/sales/invoices/from-delivery-order/'.$delivery['id'], ['invoice_date' => '2026-05-22'], $this->ctx['headers'])->assertCreated()->json('data');
+        $this->assertTrue($invoice['tax_included']);
+        $this->assertEquals([48000.0, 4756.76], [$invoice['grand_total'], $invoice['tax_total']]);
+        if ($invoice['status'] === 'draft') {
+            $this->patchJson('/api/sales/invoices/'.$invoice['id'].'/post', [], $this->ctx['headers'])->assertOk();
+        }
+
+        $return = $this->postJson('/api/sales/returns/from-invoice/'.$invoice['id'], ['return_date' => '2026-05-23', 'lines' => [['sales_invoice_line_id' => $invoice['lines'][0]['id'], 'quantity' => 1]]], $this->ctx['headers'])->assertCreated()->json('data');
+        $this->assertEquals([16000.0, 1585.59, 14414.41], [$return['grand_total'], $return['tax_total'], $return['subtotal_before_discount']]);
+    }
+
+    public function test_contact_keeps_the_starting_choice_for_new_documents(): void
+    {
+        $contact = $this->postJson('/api/master-data/contacts', ['name' => 'Pangkalan Jaya', 'is_customer' => true], $this->ctx['headers'])->assertCreated()->json('data.id');
+        $this->getJson('/api/master-data/contacts/'.$contact, $this->ctx['headers'])->assertOk()->assertJsonPath('data.price_includes_tax', false);
+        $this->patchJson('/api/master-data/contacts/'.$contact, ['price_includes_tax' => true], $this->ctx['headers'])->assertOk()->assertJsonPath('data.price_includes_tax', true);
+    }
+
+    private function amounts(SalesInvoice $invoice): array
+    {
+        return [(float) $invoice->subtotal_after_discount, (float) $invoice->tax_total, (float) $invoice->grand_total, (float) $invoice->balance_due];
+    }
+
+    private function journal(int $invoiceId): array
+    {
+        return DB::connection('tenant')->table('journal_entry_lines')->where('journal_entry_id', SalesInvoice::query()->whereKey($invoiceId)->value('journal_entry_id'))
+            ->orderBy('line_order')->get()->map(fn ($l) => [(float) $l->debit, (float) $l->credit])->all();
+    }
+
+    private function discountAccount(): void
+    {
+        $account = ChartOfAccount::query()->create(['account_code' => '4120', 'account_name' => 'Diskon', 'account_type' => 'revenue', 'normal_balance' => 'debit', 'is_postable' => true, 'is_active' => true]);
+        AccountMapping::query()->create(['mapping_key' => 'sales.discount', 'module' => 'sales', 'account_id' => $account->id, 'is_required' => false, 'is_active' => true]);
+    }
+
     private function lpg(): int
     {
         return (int) $this->postJson('/api/master-data/products', [

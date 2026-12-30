@@ -2,6 +2,7 @@
 
 namespace App\Modules\Purchase\Services;
 
+use App\Shared\Tax\TaxIncludedPrice;
 use InvalidArgumentException;
 
 class PurchaseCalculationService
@@ -44,29 +45,37 @@ class PurchaseCalculationService
             ['amount_precision' => $precision],
             $line
         )), $lines);
+        $taxIncluded = TaxIncludedPrice::applies($header);
+        if ($taxIncluded) {
+            $calculatedLines = array_map(fn (array $line): array => TaxIncludedPrice::line($line, $precision), $calculatedLines);
+        }
+        $lineTaxTotal = $this->sum($calculatedLines, 'tax_amount', $precision);
 
         $subtotalBeforeDiscount = $this->sum($calculatedLines, 'gross_amount', $precision);
         $lineDiscountTotal = $this->sum($calculatedLines, 'discount_amount', $precision);
         $subtotalAfterLineDiscount = $this->round($subtotalBeforeDiscount - $lineDiscountTotal, $precision);
+        // Diskon dokumen memotong harga yang diketik; bila harganya sudah termasuk PPN, diskonnya juga.
+        $discountBase = $taxIncluded ? $this->round($subtotalAfterLineDiscount + $lineTaxTotal, $precision) : $subtotalAfterLineDiscount;
         $headerDiscountAmount = $this->calculateDiscountAmount(
             $header['header_discount_type'] ?? null,
             $header['header_discount_value'] ?? null,
-            $subtotalAfterLineDiscount,
+            $discountBase,
             $precision
         );
-        $subtotalAfterDiscount = $this->round($subtotalAfterLineDiscount - $headerDiscountAmount, $precision);
-        $lineTaxBase = $this->sum($calculatedLines, 'subtotal_after_discount', $precision);
-        $lineTaxTotal = $this->sum($calculatedLines, 'tax_amount', $precision);
-        $taxTotal = $lineTaxBase > 0
-            ? $this->round($lineTaxTotal * ($subtotalAfterDiscount / $lineTaxBase), $precision)
-            : 0.0;
-        $grandTotal = $this->round($subtotalAfterDiscount + $taxTotal, $precision);
+        $discountFactor = $discountBase > 0 ? $this->round($discountBase - $headerDiscountAmount, $precision) / $discountBase : 0.0;
+        $taxTotal = $this->round($lineTaxTotal * $discountFactor, $precision);
+        if ($taxIncluded) {
+            $grandTotal = $this->round($discountBase - $headerDiscountAmount, $precision);
+            $subtotalAfterDiscount = $this->round($grandTotal - $taxTotal, $precision);
+            $headerDiscountAmount = $this->round($subtotalAfterLineDiscount - $subtotalAfterDiscount, $precision);
+        } else {
+            $subtotalAfterDiscount = $this->round($subtotalAfterLineDiscount - $headerDiscountAmount, $precision);
+            $grandTotal = $this->round($subtotalAfterDiscount + $taxTotal, $precision);
+        }
 
         // PPN yang tidak bisa dikreditkan menjadi bagian nilai barang: stok, jurnal, dan retur membaca nilai baris.
         $calculatedLines = array_map(fn (array $line): array => $this->withTaxInCost($line, $precision), $calculatedLines);
-        $creditableTaxTotal = $lineTaxBase > 0
-            ? $this->round($this->sum($calculatedLines, 'tax_amount', $precision) * ($subtotalAfterDiscount / $lineTaxBase), $precision)
-            : 0.0;
+        $creditableTaxTotal = $this->round($this->sum($calculatedLines, 'tax_amount', $precision) * $discountFactor, $precision);
         $nonCreditableTaxTotal = $this->round($taxTotal - $creditableTaxTotal, $precision);
         $taxTotal = $creditableTaxTotal;
         $subtotalAfterDiscount = $this->round($subtotalAfterDiscount + $nonCreditableTaxTotal, $precision);
@@ -74,6 +83,7 @@ class PurchaseCalculationService
 
         return [
             'lines' => $calculatedLines,
+            'tax_included' => $taxIncluded,
             'subtotal_before_discount' => $subtotalBeforeDiscount,
             'line_discount_total' => $lineDiscountTotal,
             'header_discount_type' => $header['header_discount_type'] ?? null,
