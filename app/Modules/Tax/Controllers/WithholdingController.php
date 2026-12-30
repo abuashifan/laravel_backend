@@ -4,6 +4,7 @@ namespace App\Modules\Tax\Controllers;
 
 use App\Http\Controllers\Controller;
 use App\Modules\Tax\Requests\SaveWithholdingRequest;
+use App\Modules\Tax\Services\CoretaxSlipExportService;
 use App\Modules\Tax\Services\WithholdingReportService;
 use App\Modules\Tax\Services\WithholdingService;
 use App\Shared\Api\ApiResponse;
@@ -26,6 +27,16 @@ class WithholdingController extends Controller
     public function year(int $year): JsonResponse
     {
         return $this->successResponse($this->service->year($year), 'Withholding slips retrieved successfully');
+    }
+
+    public function coretax(CoretaxSlipExportService $export, string $period): JsonResponse
+    {
+        return $this->successResponse($export->month($period), 'Coretax withholding file prepared successfully');
+    }
+
+    public function saveObject(SaveWithholdingRequest $request, CoretaxSlipExportService $export, int $withholding): JsonResponse
+    {
+        return $this->coretax($export, $export->saveObject($withholding, $request->validated('tax_object_code')));
     }
 
     public function saveProof(SaveWithholdingRequest $request, int $withholding): JsonResponse

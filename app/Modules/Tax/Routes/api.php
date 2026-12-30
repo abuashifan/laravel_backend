@@ -27,6 +27,8 @@ Route::prefix('tax')->middleware(['auth:sanctum', 'company.access'])->group(func
         ->middleware('permission:cash_bank.payments.view|sales.receipts.view|tax.withholding.view');
     Route::prefix('withholdings')->where(['year' => '20\d{2}', 'period' => '20\d{2}-(0[1-9]|1[0-2])', 'type' => 'pph_23|pph_4_2', 'withholding' => '[0-9]+', 'payment' => '[0-9]+'])->group(function () {
         Route::get('/{year}', [WithholdingController::class, 'year'])->middleware('permission:tax.withholding.view');
+        Route::get('/{period}/coretax', [WithholdingController::class, 'coretax'])->middleware('permission:tax.withholding.view');
+        Route::put('/{withholding}/object', [WithholdingController::class, 'saveObject'])->middleware('permission:tax.withholding.edit')->name('tax.withholding.object');
         Route::put('/{withholding}/proof', [WithholdingController::class, 'saveProof'])->middleware('permission:tax.withholding.edit')->name('tax.withholding.proof');
         Route::middleware('permission:tax.withholding.approve')->group(function () {
             Route::post('/{period}/{type}/payments', [WithholdingController::class, 'pay'])->name('tax.withholding.pay');

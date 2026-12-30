@@ -19,6 +19,7 @@ class SaveWithholdingRequest extends FormRequest
                 'proof_number' => ['present', 'nullable', 'string', 'max:60'],
                 'proof_date' => ['present', 'nullable', 'date_format:Y-m-d'],
             ],
+            'tax.withholding.object' => ['tax_object_code' => ['required', 'string', 'regex:/^\d{2}-\d{3}-\d{2}$/']],
             'tax.withholding.pay' => SaveUmkmRequest::paymentRules((string) $this->route('period')),
             default => ['reason' => ['required', 'string', 'max:500']],
         };
@@ -26,6 +27,6 @@ class SaveWithholdingRequest extends FormRequest
 
     public function attributes(): array
     {
-        return ['proof_number' => 'nomor bukti potong', 'proof_date' => 'tanggal bukti potong'] + (new SaveUmkmRequest)->attributes();
+        return ['proof_number' => 'nomor bukti potong', 'proof_date' => 'tanggal bukti potong', 'tax_object_code' => 'kode objek pajak'] + (new SaveUmkmRequest)->attributes();
     }
 }

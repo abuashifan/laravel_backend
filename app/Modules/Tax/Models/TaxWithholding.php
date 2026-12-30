@@ -18,7 +18,7 @@ class TaxWithholding extends Model
     protected $fillable = [
         'direction', 'tax_type', 'rule_code', 'rule_name', 'contact_id', 'contact_name', 'contact_tax_number',
         'withheld_on', 'period', 'base_amount', 'rate', 'tax_amount', 'source_type', 'source_id', 'source_number',
-        'sales_invoice_id', 'description', 'proof_number', 'proof_date', 'status',
+        'sales_invoice_id', 'description', 'proof_number', 'proof_date', 'status', 'tax_object_code',
     ];
 
     protected $casts = [
