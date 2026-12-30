@@ -33,11 +33,11 @@ class SalesInvoice extends Model
     protected static function booted(): void
     {
         static::saving(function (self $invoice): void {
-            if (! $invoice->exists || ! $invoice->isDirty(['paid_amount', 'returned_amount', 'settlement_discount_amount'])) {
+            if (! $invoice->exists || ! $invoice->isDirty(['paid_amount', 'returned_amount', 'settlement_discount_amount', 'withheld_amount'])) {
                 return;
             }
             $refunded = (float) SalesReturnRefund::query()->where('sales_invoice_id', $invoice->id)->where('status', 'posted')->sum('amount');
-            $overpaid = max(0.0, (float) $invoice->paid_amount + (float) $invoice->settlement_discount_amount + (float) $invoice->returned_amount - (float) $invoice->grand_total);
+            $overpaid = max(0.0, (float) $invoice->paid_amount + (float) $invoice->settlement_discount_amount + (float) $invoice->withheld_amount + (float) $invoice->returned_amount - (float) $invoice->grand_total);
             if ($refunded > 0 && $overpaid + 0.004 < $refunded) {
                 throw ApiException::make('TRANSACTION_HAS_DEPENDENCY', 'Pengembalian dana retur pada faktur ini harus dibatalkan lebih dulu, karena perubahan ini membuat uang yang sudah dikembalikan melebihi kelebihan bayar.', 422);
             }

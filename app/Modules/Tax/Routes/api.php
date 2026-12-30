@@ -2,6 +2,7 @@
 
 use App\Modules\Tax\Controllers\TaxProfileController;
 use App\Modules\Tax\Controllers\UmkmTaxController;
+use App\Modules\Tax\Controllers\WithholdingController;
 use Illuminate\Support\Facades\Route;
 
 /**
@@ -13,6 +14,17 @@ Route::prefix('tax')->middleware(['auth:sanctum', 'company.access'])->group(func
     Route::get('/profile', [TaxProfileController::class, 'show'])->middleware('permission:tax.profile.view');
     Route::put('/profile', [TaxProfileController::class, 'update'])->middleware('permission:tax.profile.edit');
     Route::get('/rules', [TaxProfileController::class, 'rules'])->middleware('permission:tax.profile.view');
+
+    Route::get('/withholding-options', [WithholdingController::class, 'options'])
+        ->middleware('permission:cash_bank.payments.view|sales.receipts.view|tax.withholding.view');
+    Route::prefix('withholdings')->where(['year' => '20\d{2}', 'period' => '20\d{2}-(0[1-9]|1[0-2])', 'type' => 'pph_23|pph_4_2', 'withholding' => '[0-9]+', 'payment' => '[0-9]+'])->group(function () {
+        Route::get('/{year}', [WithholdingController::class, 'year'])->middleware('permission:tax.withholding.view');
+        Route::put('/{withholding}/proof', [WithholdingController::class, 'saveProof'])->middleware('permission:tax.withholding.edit')->name('tax.withholding.proof');
+        Route::middleware('permission:tax.withholding.approve')->group(function () {
+            Route::post('/{period}/{type}/payments', [WithholdingController::class, 'pay'])->name('tax.withholding.pay');
+            Route::post('/payments/{payment}/void', [WithholdingController::class, 'voidPayment'])->name('tax.withholding.payment_void');
+        });
+    });
 
     Route::prefix('umkm')->where(['year' => '20\d{2}', 'period' => '20\d{2}-(0[1-9]|1[0-2])', 'payment' => '[0-9]+'])->group(function () {
         Route::middleware('permission:tax.umkm.view')->group(function () {

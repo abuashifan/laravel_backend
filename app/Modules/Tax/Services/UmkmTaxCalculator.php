@@ -64,19 +64,11 @@ class UmkmTaxCalculator
         return $result;
     }
 
-    /** Batas setor. Sabtu dan Minggu digeser ke Senin; hari libur nasional tidak diketahui sistem. */
     public function dueDate(string $period): ?string
     {
         $day = $this->rules($period)['due_day'] ?? null;
-        if ($day === null) {
-            return null;
-        }
-        $date = Carbon::parse("{$period}-01")->addMonthNoOverflow()->setDay((int) $day->value);
-        while ($date->isWeekend()) {
-            $date->addDay();
-        }
 
-        return $date->toDateString();
+        return $day === null ? null : $this->catalog->dueDate($period, (int) $day->value);
     }
 
     /** @param  array<string,TaxRule>  $rules */

@@ -3,8 +3,6 @@
 namespace App\Modules\Tax\Services;
 
 use App\Modules\Journal\Services\SystemJournalBuilder;
-use App\Modules\MasterData\Models\AccountMapping;
-use App\Modules\MasterData\Models\ChartOfAccount;
 use App\Modules\Tax\Models\TaxPayment;
 use App\Modules\Tax\Models\TaxProfile;
 use App\Modules\Tax\Models\TaxRevenueAccount;
@@ -32,14 +30,15 @@ class UmkmTaxService
 {
     private const JOURNAL = 'tax_umkm';
 
-    private const PAYMENT_JOURNAL = 'tax_payment';
-
     public function __construct(
         private readonly TaxProfileService $profiles,
         private readonly UmkmTurnoverService $turnover,
         private readonly UmkmTaxCalculator $calculator,
         private readonly UmkmEligibility $eligibility,
         private readonly SystemJournalBuilder $journals,
+        private readonly TaxAccounts $accounts,
+        private readonly TaxPaymentService $taxPayments,
+        private readonly WithholdingService $withholdings,
         private readonly TransactionDateGuardService $dateGuard,
         private readonly TransactionVoidEffectService $voidEffects,
         private readonly TenantContext $tenantContext,
@@ -87,6 +86,7 @@ class UmkmTaxService
             'breakdown' => $this->turnover->breakdown($period),
             'outside_turnover' => $record->outside_turnover,
             'excluded_turnover' => $record->excluded_turnover,
+            'withheld_manual' => $record->withheld_tax,
             'note' => $record->note,
             'notes' => $this->monthNotes($period),
             'rules' => array_values(array_map(
@@ -95,11 +95,7 @@ class UmkmTaxService
             )),
             'posted_calculation' => $record->isPosted() ? $record->calculation : null,
             'journal_entry_id' => $record->journal_entry_id,
-            'payments' => $this->payments($period)->sortBy([['payment_date', 'asc'], ['id', 'asc']])->map(fn (TaxPayment $payment): array => [
-                'id' => $payment->id, 'payment_date' => $payment->payment_date->toDateString(), 'amount' => $payment->amount,
-                'cash_bank_account_name' => $payment->cashBankAccount?->account_name, 'billing_code' => $payment->billing_code, 'ntpn' => $payment->ntpn,
-                'note' => $payment->note, 'journal_entry_id' => $payment->journal_entry_id,
-            ])->values()->all(),
+            'payments' => $this->payments($period)->map($this->taxPayments->payload(...))->values()->all(),
         ];
     }
 
@@ -179,19 +175,8 @@ class UmkmTaxService
         $this->locked($period, function (TaxUmkmMonth $record) use ($period, $data): void {
             $this->assertPosted($record);
             $remaining = round((float) $record->due_amount - (float) $this->payments($period)->sum('amount'), 2);
-            if ($data['amount'] > $remaining + 0.004) {
-                throw ApiException::make('TAX_PAYMENT_TOO_LARGE', $remaining > 0
-                    ? 'Jumlah setoran melebihi sisa utang pajak bulan ini.'
-                    : 'PPh final bulan ini sudah lunas.', 422, ['amount' => ['Jumlah melebihi sisa yang belum disetor.']]);
-            }
-            $this->guard($this->dateGuard->check($data['payment_date'], 'post', 'tax'));
-            $cash = ChartOfAccount::query()->whereKey($data['cash_bank_account_id'])->where('is_cash_bank', true)->where('is_active', true)->whereDoesntHave('children')->first()
-                ?? throw ApiException::make('CASH_BANK_ACCOUNT_REQUIRED', 'Pilih akun kas atau bank yang aktif.', 422, ['cash_bank_account_id' => ['Pilih akun kas atau bank yang aktif.']]);
-
-            $payment = TaxPayment::query()->create([...$data, 'tax_type' => TaxPayment::PPH_FINAL_UMKM, 'period' => $period, 'created_by' => auth()->id()]);
-            $label = 'Setoran PPh final UMKM '.$period;
-            $payment->update(['journal_entry_id' => $this->journal(self::PAYMENT_JOURNAL, $payment->id, $payment->ntpn, $data['payment_date'], $label, $this->account(AccountMappingKey::TAX_PPH_FINAL_PAYABLE), (int) $cash->id, $data['amount'])]);
-            $this->log('paid', $label.' dicatat.', $period, ['amount' => $data['amount'], 'payment_id' => $payment->id]);
+            $payment = $this->taxPayments->pay(TaxPayment::PPH_FINAL_UMKM, $period, $remaining, 'PPh final UMKM', AccountMappingKey::TAX_PPH_FINAL_PAYABLE, $data);
+            $this->log('paid', "Setoran PPh final UMKM {$period} dicatat.", $period, ['amount' => $data['amount'], 'payment_id' => $payment->id]);
         });
     }
 
@@ -199,13 +184,7 @@ class UmkmTaxService
     {
         $payment = TaxPayment::query()->where('tax_type', TaxPayment::PPH_FINAL_UMKM)->findOrFail($paymentId);
         $this->locked($payment->period, function () use ($payment, $reason): void {
-            $payment->refresh();
-            if ($payment->status === 'void') {
-                throw ApiException::make('TRANSACTION_ALREADY_VOID', 'Setoran ini sudah dibatalkan.', 409);
-            }
-            $this->guard($this->dateGuard->check($payment->payment_date->toDateString(), 'void', 'tax'));
-            $this->voidEffects->voidJournalById($payment->journal_entry_id, $reason);
-            $payment->update(['status' => 'void', 'void_reason' => $reason]);
+            $this->taxPayments->void($payment, $reason);
             $this->log('payment_voided', "Setoran PPh final UMKM {$payment->period} dibatalkan.", $payment->period, ['reason' => $reason, 'payment_id' => $payment->id]);
         });
 
@@ -222,13 +201,15 @@ class UmkmTaxService
         $paid = TaxPayment::query()->where('tax_type', TaxPayment::PPH_FINAL_UMKM)->where('status', 'posted')->where('period', 'like', $year.'-%')
             ->selectRaw('period, SUM(amount) as total')->groupBy('period')->pluck('total', 'period');
 
+        // Potongan 0,5% dari pelanggan yang dicatat di Penerimaan Penjualan, ditambah isian pengguna.
+        $received = $this->withholdings->receivedFinalByMonth($year);
         $input = [];
         foreach ($ledger as $period => $lines) {
             $record = $records->get($period);
             $input[$period] = [
                 'turnover' => $lines[TaxRevenueAccount::TURNOVER] + ($settings->deduct_returns ? $lines[TaxRevenueAccount::RETURNS] : 0.0)
                     + ($record->outside_turnover ?? 0.0) - ($record->excluded_turnover ?? 0.0),
-                'withheld_tax' => $record->withheld_tax ?? 0.0,
+                'withheld_tax' => ($record->withheld_tax ?? 0.0) + ($received[$period] ?? 0.0),
             ];
         }
 
@@ -242,6 +223,7 @@ class UmkmTaxService
             $result[$period] = [
                 'period' => $period,
                 ...$figures,
+                'withheld_recorded' => $received[$period] ?? 0.0,
                 'opening_revenue' => $ledger[$period][UmkmTurnoverService::OPENING],
                 'due_date' => $this->calculator->dueDate($period),
                 'status' => match (true) {
@@ -283,7 +265,7 @@ class UmkmTaxService
             'due_amount' => $summary['due'],
             'calculation' => array_intersect_key($summary, array_flip($keys)),
             'journal_entry_id' => $summary['due'] > 0
-                ? $this->journal(self::JOURNAL, $record->id, 'PPH-FINAL-'.$record->period, $date, 'PPh final UMKM '.$record->period, $this->account(AccountMappingKey::TAX_PPH_FINAL_EXPENSE), $this->account(AccountMappingKey::TAX_PPH_FINAL_PAYABLE), $summary['due'])
+                ? $this->journal(self::JOURNAL, $record->id, 'PPH-FINAL-'.$record->period, $date, 'PPh final UMKM '.$record->period, $this->accounts->id(AccountMappingKey::TAX_PPH_FINAL_EXPENSE), $this->accounts->id(AccountMappingKey::TAX_PPH_FINAL_PAYABLE), $summary['due'])
                 : null,
             'posted_by' => auth()->id(),
             'posted_at' => now(),
@@ -371,12 +353,6 @@ class UmkmTaxService
         }
     }
 
-    private function account(string $key): int
-    {
-        return (int) (AccountMapping::query()->active()->where('mapping_key', $key)->value('account_id')
-            ?: throw ApiException::make('TAX_ACCOUNT_MISSING', 'Akun "'.(config('account_mappings.required_mappings')[$key]['label'] ?? $key).'" belum dipilih. Pilih dulu di Pengaturan, Pemetaan Akun.', 422));
-    }
-
     private function settings(int $year): TaxUmkmYear
     {
         return TaxUmkmYear::query()->where('year', $year)->first() ?? new TaxUmkmYear(['year' => $year]);
@@ -394,7 +370,7 @@ class UmkmTaxService
     /** @return Collection<int,TaxPayment> */
     private function payments(string $period): Collection
     {
-        return TaxPayment::query()->with('cashBankAccount')->where('tax_type', TaxPayment::PPH_FINAL_UMKM)->where('status', 'posted')->where('period', $period)->get();
+        return $this->taxPayments->of(TaxPayment::PPH_FINAL_UMKM, $period);
     }
 
     private function endOf(string $period): string

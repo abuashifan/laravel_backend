@@ -33,16 +33,22 @@ class SaveUmkmRequest extends FormRequest
                 'outside_turnover' => $amount, 'excluded_turnover' => $amount, 'withheld_tax' => $amount,
                 'note' => ['nullable', 'string', 'max:500'],
             ],
-            'tax.umkm.pay' => [
-                'payment_date' => ['required', 'date_format:Y-m-d', 'after_or_equal:'.$this->route('period').'-01'],
-                'amount' => ['required', 'numeric', 'gt:0', 'max:9999999999999'],
-                'cash_bank_account_id' => ['required', 'integer', new PostableAccount],
-                'billing_code' => ['nullable', 'digits:15'],
-                'ntpn' => ['nullable', 'alpha_num', 'size:16'],
-                'note' => ['nullable', 'string', 'max:500'],
-            ],
+            'tax.umkm.pay' => self::paymentRules((string) $this->route('period')),
             default => ['reason' => ['required', 'string', 'max:500']],
         };
+    }
+
+    /** @return array<string,mixed> isian setoran, sama untuk semua jenis pajak */
+    public static function paymentRules(string $period): array
+    {
+        return [
+            'payment_date' => ['required', 'date_format:Y-m-d', 'after_or_equal:'.$period.'-01'],
+            'amount' => ['required', 'numeric', 'gt:0', 'max:9999999999999'],
+            'cash_bank_account_id' => ['required', 'integer', new PostableAccount],
+            'billing_code' => ['nullable', 'digits:15'],
+            'ntpn' => ['nullable', 'alpha_num', 'size:16'],
+            'note' => ['nullable', 'string', 'max:500'],
+        ];
     }
 
     public function attributes(): array

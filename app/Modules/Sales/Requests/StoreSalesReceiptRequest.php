@@ -30,6 +30,8 @@ class StoreSalesReceiptRequest extends FormRequest
             'lines.*.settlement_discount_account_id' => ['nullable', 'integer', new PostableAccount,
                 Rule::exists('tenant.chart_of_accounts', 'id')->where('is_active', true)->whereIn('account_type', ['expense', 'revenue'])],
             'lines.*.settlement_discount_note' => ['nullable', 'string', 'max:240'],
+            'lines.*.withholding_code' => ['nullable', 'string', 'max:60'],
+            'lines.*.withholding_amount' => ['sometimes', 'numeric', 'min:0', 'max:999999999999.99', 'decimal:0,2'],
             'lines.*.description' => ['nullable', 'string'],
         ];
     }
@@ -38,6 +40,9 @@ class StoreSalesReceiptRequest extends FormRequest
     {
         $validator->after(function (Validator $validator): void {
             foreach ((array) $this->input('lines', []) as $index => $line) {
+                if (is_array($line) && (float) ($line['withholding_amount'] ?? 0) > 0 && empty($line['withholding_code'])) {
+                    $validator->errors()->add("lines.{$index}.withholding_code", 'Pilih jenis PPh yang dipotong pelanggan.');
+                }
                 if (! is_array($line) || ! is_numeric($line['settlement_discount_amount'] ?? null)) {
                     continue;
                 }

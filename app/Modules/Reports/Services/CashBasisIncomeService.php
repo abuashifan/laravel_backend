@@ -152,7 +152,9 @@ class CashBasisIncomeService extends CashFlowDepartmentService
     {
         $db = DB::connection('tenant');
         $alloc = [];
-        foreach ($db->table('sales_receipt_lines')->whereIn('sales_receipt_id', $receiptIds)->whereNotNull('sales_invoice_id')->get(['sales_receipt_id', 'sales_invoice_id', 'amount']) as $l) {
+        $withheld = [];
+        foreach ($db->table('sales_receipt_lines')->whereIn('sales_receipt_id', $receiptIds)->whereNotNull('sales_invoice_id')->get(['sales_receipt_id', 'sales_invoice_id', 'amount', 'withholding_amount']) as $l) {
+            $withheld[(int) $l->sales_receipt_id][(int) $l->sales_invoice_id] = ($withheld[(int) $l->sales_receipt_id][(int) $l->sales_invoice_id] ?? 0.0) + (float) $l->withholding_amount;
             $alloc[(int) $l->sales_receipt_id][(int) $l->sales_invoice_id] = ($alloc[(int) $l->sales_receipt_id][(int) $l->sales_invoice_id] ?? 0.0) + (float) $l->amount;
         }
         foreach ($db->table('sales_receipts')->whereIn('id', $receiptIds)->whereNotNull('sales_invoice_id')->get(['id', 'sales_invoice_id', 'amount']) as $r) {
@@ -186,6 +188,8 @@ class CashBasisIncomeService extends CashFlowDepartmentService
             $parts = [];
             foreach ($perInvoice as $invoiceId => $amount) {
                 $share = $total > 0 ? $amount / $total : 0.0;
+                // PPh yang dipotong pelanggan mengurangi bagian pendapatan, bukan PPN: PPN tetap diterima penuh.
+                $grossUp = $amount > 0 ? 1 + ($withheld[$receiptId][$invoiceId] ?? 0.0) / $amount : 1.0;
                 $invoiceMonth = isset($months[$invoiceId]) ? substr((string) $months[$invoiceId], 0, 7) : null;
                 $w = $weights[$invoiceId] ?? [];
                 $sumLt = array_sum(array_column($w, 'lt'));
@@ -196,7 +200,7 @@ class CashBasisIncomeService extends CashFlowDepartmentService
                 }
                 foreach ($w as $dept => $v) {
                     $deptShare = $share * $v['lt'] / $sumLt;
-                    $taxFrac = $v['lt'] > 0 ? min(1.0, max(0.0, $v['tx'] / $v['lt'])) : 0.0;
+                    $taxFrac = $v['lt'] > 0 ? min(1.0, max(0.0, $v['tx'] / $v['lt'] * $grossUp)) : 0.0;
                     $parts[] = ['dept' => (string) $dept, 'invoice_month' => $invoiceMonth, 'net' => $deptShare * (1 - $taxFrac), 'tax' => $deptShare * $taxFrac];
                 }
             }

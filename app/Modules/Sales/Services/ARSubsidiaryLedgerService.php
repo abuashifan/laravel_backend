@@ -186,8 +186,10 @@ class ARSubsidiaryLedgerService
                 'ar_account_code' => $invoice->arAccount?->account_code,
                 'ar_account_name' => $invoice->arAccount?->account_name,
                 'grand_total' => (float) $invoice->grand_total,
+                'tax_base' => round((float) $invoice->grand_total - (float) $invoice->tax_total, 2),
                 'paid_amount' => (float) $invoice->paid_amount,
                 'settlement_discount_amount' => (float) $invoice->settlement_discount_amount,
+                'withheld_amount' => (float) $invoice->withheld_amount,
                 'returned_amount' => (float) $invoice->returned_amount,
                 'balance_due' => (float) $invoice->balance_due,
                 'status' => $invoice->status,
@@ -204,8 +206,9 @@ class ARSubsidiaryLedgerService
                 $laterReturns = (float) $movements->where('document_type', 'sales_return')->sum('credit');
                 $row['paid_amount'] = max(0, round($row['paid_amount'] - $laterDeposits - (float) $payments->sum('cash_amount'), 2));
                 $row['settlement_discount_amount'] = max(0, round($row['settlement_discount_amount'] - (float) $payments->sum('settlement_discount_amount'), 2));
+                $row['withheld_amount'] = max(0, round($row['withheld_amount'] - (float) $payments->sum('withheld_amount'), 2));
                 $row['returned_amount'] = max(0, round($row['returned_amount'] - $laterReturns, 2));
-                $row['balance_due'] = max(0, round($row['grand_total'] - $row['paid_amount'] - $row['settlement_discount_amount'] - $row['returned_amount'], 2));
+                $row['balance_due'] = max(0, round($row['grand_total'] - $row['paid_amount'] - $row['settlement_discount_amount'] - $row['withheld_amount'] - $row['returned_amount'], 2));
                 if ($row['balance_due'] > 0) {
                     $row['status'] = $row['paid_amount'] > 0 ? 'partially_paid' : 'posted';
                 }
@@ -285,7 +288,7 @@ class ARSubsidiaryLedgerService
             ->get()
             ->flatMap(function (SalesReceipt $receipt) use ($filterId) {
                 $allocations = $receipt->lines->isEmpty()
-                    ? collect([['document' => $receipt->salesInvoice, 'cash' => (float) $receipt->amount, 'discount' => 0.0]])
+                    ? collect([['document' => $receipt->salesInvoice, 'cash' => (float) $receipt->amount, 'discount' => 0.0, 'withheld' => 0.0]])
                     : $receipt->lines
                         ->filter(fn ($line) => $filterId === null || (int) $line->sales_invoice_id === (int) $filterId)
                         ->groupBy('sales_invoice_id')
@@ -293,17 +296,21 @@ class ARSubsidiaryLedgerService
                             'document' => $lines->first()->salesInvoice,
                             'cash' => (float) $lines->sum('amount'),
                             'discount' => (float) $lines->sum('settlement_discount_amount'),
+                            'withheld' => (float) $lines->sum('withholding_amount'),
                         ])->values();
 
                 return $allocations->map(function (array $allocation) use ($receipt) {
                     $document = $allocation['document'];
-                    $applied = $allocation['cash'] + $allocation['discount'];
+                    $applied = $allocation['cash'] + $allocation['discount'] + $allocation['withheld'];
                     $description = 'Penerimaan '.$receipt->receipt_number;
                     if ($document?->invoice_number) {
                         $description .= ' untuk '.$document->invoice_number;
                     }
                     if ($allocation['discount'] > 0) {
                         $description .= ' (termasuk potongan pelunasan)';
+                    }
+                    if ($allocation['withheld'] > 0) {
+                        $description .= ' (termasuk PPh dipotong pelanggan)';
                     }
 
                     return $this->movement(
@@ -325,6 +332,7 @@ class ARSubsidiaryLedgerService
                         'invoice_id' => $document?->id,
                         'cash_amount' => round($allocation['cash'], 2),
                         'settlement_discount_amount' => round($allocation['discount'], 2),
+                        'withheld_amount' => round($allocation['withheld'], 2),
                     ];
                 });
             })

@@ -6,6 +6,8 @@ use App\Modules\Journal\Models\JournalEntry;
 use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\Sales\Models\SalesReceipt;
 use App\Modules\Sales\Services\Concerns\HandlesSalesDocuments;
+use App\Modules\Tax\Models\TaxWithholding;
+use App\Modules\Tax\Services\WithholdingService;
 use App\Shared\Api\AppliesListQuery;
 use App\Shared\Audit\AuditLogService;
 use App\Shared\DocumentNumbering\DocumentNumberService;
@@ -45,7 +47,7 @@ class SalesReceiptService
 
     protected array $listSortable = ['receipt_number', 'receipt_date', 'status', 'created_at'];
 
-    public function __construct(private readonly TenantContext $tenantContext, private readonly DocumentNumberService $documentNumberService, private readonly TransactionDateGuardService $dateGuardService, private readonly TransactionVoidEffectService $voidEffectService, private readonly SalesAccountResolverService $accountResolver, private readonly CustomerDepositService $depositService, private readonly ARSubsidiaryLedgerService $ledgerService, private readonly ?AuditLogService $auditLogService = null) {}
+    public function __construct(private readonly TenantContext $tenantContext, private readonly DocumentNumberService $documentNumberService, private readonly TransactionDateGuardService $dateGuardService, private readonly TransactionVoidEffectService $voidEffectService, private readonly SalesAccountResolverService $accountResolver, private readonly CustomerDepositService $depositService, private readonly ARSubsidiaryLedgerService $ledgerService, private readonly WithholdingService $withholdings, private readonly ?AuditLogService $auditLogService = null) {}
 
     /**
      * @param  array<string,mixed>  $filters
@@ -77,7 +79,7 @@ class SalesReceiptService
 
         return DB::connection('tenant')->transaction(function () use ($company, $data) {
             $receipt = SalesReceipt::query()->create(array_merge(Arr::except($data, ['lines']), ['receipt_number' => $this->documentNumberService->generate($company, DocumentType::SALES_RECEIPT, (string) $data['receipt_date']), 'status' => 'draft', 'created_by' => auth()->id()]));
-            $receipt->lines()->createMany($data['lines'] ?? [['sales_invoice_id' => $data['sales_invoice_id'] ?? null, 'amount' => $data['amount'], 'description' => $data['notes'] ?? null]]);
+            $receipt->lines()->createMany(isset($data['lines']) ? $this->withholdings->describeReceived($data['lines'], (string) $data['receipt_date']) : [['sales_invoice_id' => $data['sales_invoice_id'] ?? null, 'amount' => $data['amount'], 'description' => $data['notes'] ?? null]]);
             $receipt = $receipt->refresh()->load('lines', 'customer', 'salesInvoice');
 
             return $this->shouldAutoPostOnCreateAccountingWorkflow() ? $this->post($receipt) : $receipt;
@@ -100,8 +102,12 @@ class SalesReceiptService
             $receipt->posted_at = now();
             $receipt->save();
             foreach ($allocations as $allocation) {
-                $this->applyToInvoiceAmount($allocation['invoice'], $allocation['amount'], $allocation['discount']);
+                $this->applyToInvoiceAmount($allocation['invoice'], $allocation['amount'], $allocation['discount'], $allocation['withheld']);
             }
+            $this->withholdings->record([
+                'direction' => TaxWithholding::RECEIVED, 'source_type' => 'sales_receipt', 'source_id' => (int) $receipt->id,
+                'source_number' => $receipt->receipt_number, 'date' => $receipt->receipt_date->toDateString(), 'contact_id' => (int) $receipt->customer_id,
+            ], $receipt->lines);
 
             return $receipt->refresh()->load('lines', 'customer', 'salesInvoice');
         });
@@ -214,7 +220,7 @@ class SalesReceiptService
         $receipt->fill($header);
         $receipt->save();
         $receipt->lines()->delete();
-        $receipt->lines()->createMany($data['lines'] ?? [['sales_invoice_id' => $receipt->sales_invoice_id, 'amount' => $receipt->amount, 'description' => $receipt->notes]]);
+        $receipt->lines()->createMany(isset($data['lines']) ? $this->withholdings->describeReceived($data['lines'], $receipt->receipt_date->toDateString()) : [['sales_invoice_id' => $receipt->sales_invoice_id, 'amount' => $receipt->amount, 'description' => $receipt->notes]]);
         $receipt = $receipt->refresh()->load('lines', 'customer', 'salesInvoice');
         $this->auditSales($this->auditLogService, 'sales_receipt.updated', 'sales', $receipt, 'receipt_number');
 
@@ -230,6 +236,7 @@ class SalesReceiptService
     private function reversePostingEffects(SalesReceipt $receipt, string $reason): array
     {
         $journalIds = $this->voidEffectService->voidJournalsForSource('sales_receipt', (int) $receipt->id, $reason);
+        $this->withholdings->cancel('sales_receipt', (int) $receipt->id);
         if ($receipt->status === 'posted') {
             $receipt->loadMissing('lines');
             foreach ($receipt->lines->sortBy('sales_invoice_id') as $line) {
@@ -240,11 +247,13 @@ class SalesReceiptService
                 if ($invoice && $invoice->status !== 'void') {
                     $amount = (float) $line->amount;
                     $discount = (float) $line->settlement_discount_amount;
+                    $withheld = (float) $line->withholding_amount;
                     $invoice->paid_amount = max(0, round((float) $invoice->paid_amount - $amount, 2));
                     $invoice->settlement_discount_amount = max(0, round((float) $invoice->settlement_discount_amount - $discount, 2));
-                    $maximumDue = round((float) $invoice->grand_total - (float) $invoice->returned_amount
-                        - (float) $invoice->paid_amount - (float) $invoice->settlement_discount_amount, 2);
-                    $invoice->balance_due = max(0, min($maximumDue, round((float) $invoice->balance_due + $amount + $discount, 2)));
+                    $invoice->withheld_amount = max(0, round((float) $invoice->withheld_amount - $withheld, 2));
+                    $maximumDue = round((float) $invoice->grand_total - (float) $invoice->returned_amount - (float) $invoice->paid_amount
+                        - (float) $invoice->settlement_discount_amount - (float) $invoice->withheld_amount, 2);
+                    $invoice->balance_due = max(0, min($maximumDue, round((float) $invoice->balance_due + $amount + $discount + $withheld, 2)));
                     if ((float) $invoice->balance_due === 0.0) {
                         $invoice->status = ((float) $invoice->paid_amount > 0 ? 'paid' : 'returned');
                     } else {
@@ -275,11 +284,12 @@ class SalesReceiptService
         $this->applyToInvoiceAmount($invoice, (float) $receipt->amount);
     }
 
-    public function applyToInvoiceAmount(SalesInvoice $invoice, float $amount, float $discount = 0.0): void
+    public function applyToInvoiceAmount(SalesInvoice $invoice, float $amount, float $discount = 0.0, float $withheld = 0.0): void
     {
         $invoice->paid_amount = round((float) $invoice->paid_amount + $amount, 2);
         $invoice->settlement_discount_amount = round((float) $invoice->settlement_discount_amount + $discount, 2);
-        $invoice->balance_due = max(0, round((float) $invoice->balance_due - $amount - $discount, 2));
+        $invoice->withheld_amount = round((float) $invoice->withheld_amount + $withheld, 2);
+        $invoice->balance_due = max(0, round((float) $invoice->balance_due - $amount - $discount - $withheld, 2));
         $invoice->status = $invoice->balance_due <= 0 ? 'paid' : 'partially_paid';
         $invoice->save();
     }
@@ -329,7 +339,7 @@ class SalesReceiptService
         $grouped = [];
         foreach ($allocations as $allocation) {
             $ar = $this->accountResolver->resolveInvoiceReceivableAccountId($allocation['invoice']);
-            $grouped[$ar] = ($grouped[$ar] ?? 0.0) + $allocation['amount'] + $allocation['discount'];
+            $grouped[$ar] = ($grouped[$ar] ?? 0.0) + $allocation['amount'] + $allocation['discount'] + $allocation['withheld'];
         }
         foreach ($grouped as $accountId => $amount) {
             $lines[] = ['account_id' => (int) $accountId, 'description' => 'Accounts Receivable', 'debit' => 0, 'credit' => round((float) $amount, 2), 'line_order' => count($lines) + 1];
@@ -345,6 +355,16 @@ class SalesReceiptService
                     'account_id' => $line['account_id'],
                     'description' => mb_substr($description, 0, 255),
                     'debit' => $line['amount'], 'credit' => 0,
+                    'line_order' => count($lines) + 1,
+                ];
+            }
+        }
+        foreach ($receipt->lines as $line) {
+            if ((float) $line->withholding_amount > 0) {
+                $lines[] = [
+                    'account_id' => $this->withholdings->receivedAccount($line->withholding_code),
+                    'description' => 'PPh dipotong pelanggan '.($line->salesInvoice?->invoice_number ?? $receipt->receipt_number),
+                    'debit' => $line->withholding_amount, 'credit' => 0,
                     'line_order' => count($lines) + 1,
                 ];
             }
@@ -375,8 +395,8 @@ class SalesReceiptService
         }
 
         foreach ($lines as $line) {
-            if ((float) $line->amount <= 0 || (float) $line->settlement_discount_amount < 0) {
-                throw ApiException::make('PAYMENT_AMOUNT_INVALID', 'Jumlah kas per baris wajib positif dan potongan tidak boleh negatif.', 422);
+            if ((float) $line->amount <= 0 || (float) $line->settlement_discount_amount < 0 || (float) $line->withholding_amount < 0) {
+                throw ApiException::make('PAYMENT_AMOUNT_INVALID', 'Jumlah kas per baris wajib positif. Potongan dan PPh tidak boleh negatif.', 422);
             }
         }
 
@@ -384,6 +404,7 @@ class SalesReceiptService
         foreach ($lines->groupBy('sales_invoice_id')->sortKeys() as $id => $invoiceLines) {
             $amount = round((float) $invoiceLines->sum('amount'), 2);
             $discount = round((float) $invoiceLines->sum('settlement_discount_amount'), 2);
+            $withheld = round((float) $invoiceLines->sum('withholding_amount'), 2);
             $invoice = SalesInvoice::query()->lockForUpdate()->find($id);
             if (! $invoice || ! in_array($invoice->status, ['posted', 'partially_paid'], true)) {
                 throw ApiException::make('SALES_INVOICE_NOT_PAYABLE', 'Sales invoice must be posted before payment.', 422);
@@ -391,8 +412,8 @@ class SalesReceiptService
             if ((int) $invoice->customer_id !== (int) $receipt->customer_id) {
                 throw ApiException::make('PAYMENT_CUSTOMER_MISMATCH', 'Receipt invoice customer must match receipt customer.', 422);
             }
-            if (round($amount + $discount, 2) > (float) $invoice->balance_due) {
-                throw ApiException::make('OVERPAYMENT_NOT_ALLOWED', 'Jumlah kas dan potongan melebihi sisa faktur.', 422);
+            if (round($amount + $discount + $withheld, 2) > (float) $invoice->balance_due) {
+                throw ApiException::make('OVERPAYMENT_NOT_ALLOWED', 'Jumlah kas, potongan, dan PPh yang dipotong melebihi sisa faktur.', 422);
             }
             $discountLines = [];
             foreach ($invoiceLines as $line) {
@@ -410,7 +431,7 @@ class SalesReceiptService
                 ];
             }
             $allocations[] = [
-                'invoice' => $invoice, 'amount' => $amount, 'discount' => $discount, 'discount_lines' => $discountLines,
+                'invoice' => $invoice, 'amount' => $amount, 'discount' => $discount, 'withheld' => $withheld, 'discount_lines' => $discountLines,
             ];
         }
 
