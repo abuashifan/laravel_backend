@@ -1,5 +1,6 @@
 <?php
 
+use App\Modules\Tax\Controllers\TaxCalendarController;
 use App\Modules\Tax\Controllers\TaxProfileController;
 use App\Modules\Tax\Controllers\UmkmTaxController;
 use App\Modules\Tax\Controllers\WithholdingController;
@@ -14,6 +15,13 @@ Route::prefix('tax')->middleware(['auth:sanctum', 'company.access'])->group(func
     Route::get('/profile', [TaxProfileController::class, 'show'])->middleware('permission:tax.profile.view');
     Route::put('/profile', [TaxProfileController::class, 'update'])->middleware('permission:tax.profile.edit');
     Route::get('/rules', [TaxProfileController::class, 'rules'])->middleware('permission:tax.profile.view');
+
+    Route::prefix('calendar')->where(['year' => '20\d{2}', 'kind' => 'spt_unifikasi|ppn|spt_tahunan', 'period' => '20\d{2}(-(0[1-9]|1[0-2]))?'])->group(function () {
+        Route::get('/reminders', [TaxCalendarController::class, 'reminders'])->middleware('permission:tax.calendar.view');
+        Route::get('/{year}', [TaxCalendarController::class, 'year'])->middleware('permission:tax.calendar.view');
+        Route::put('/filings/{kind}/{period}', [TaxCalendarController::class, 'saveFiling'])->middleware('permission:tax.calendar.edit');
+        Route::delete('/filings/{kind}/{period}', [TaxCalendarController::class, 'removeFiling'])->middleware('permission:tax.calendar.edit');
+    });
 
     Route::get('/withholding-options', [WithholdingController::class, 'options'])
         ->middleware('permission:cash_bank.payments.view|sales.receipts.view|tax.withholding.view');

@@ -79,7 +79,7 @@ class OutputVatReturnTest extends SalesTestCase
 
         $report = $this->report('2026-05-01', '2026-05-31');
         $returns = array_values(array_filter($this->numbers($report), fn (array $row): bool => $row[0] === 'return'));
-        $gasTax = round(40801 / 3, 2); // PPN 3.000 tabung = 1,1/101,1 x 3.750.000 dibulatkan ke bawah
+        $gasTax = round(40801.19 / 3, 2); // PPN 3.000 tabung = 1,1/101,1 x 3.750.000
         $this->assertEquals([
             ['return', -(1250000 + 50000), -round($gasTax + 5500, 2), -(14000000 + 55500)],
             ['return', 0, 0, -50000],

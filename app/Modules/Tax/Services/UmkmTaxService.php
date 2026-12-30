@@ -70,6 +70,20 @@ class UmkmTaxService
         ];
     }
 
+    /** @return list<array<string,mixed>> bulan yang ada pajak atau setorannya, untuk Kalender Pajak */
+    public function obligations(int $year): array
+    {
+        $profile = $this->profiles->profile();
+        if ($this->problem($profile) !== null) {
+            return [];
+        }
+
+        return array_values(array_filter(
+            $this->months($year, $this->turnover->monthly($year), $this->settings($year), $profile),
+            fn (array $month): bool => $month['due'] > 0 || $month['posted_due'] !== null || $month['paid'] > 0,
+        ));
+    }
+
     /** @return array<string,mixed> */
     public function month(string $period): array
     {

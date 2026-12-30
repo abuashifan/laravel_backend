@@ -105,6 +105,8 @@ class ModuleBoundariesTest extends TestCase
         // Omzet PPh dibaca dari query jurnal yang sama dengan Laba Rugi, dan jurnal pajaknya
         // dibuat lewat pembangun jurnal sistem. Preseden keduanya ada di atas.
         'Tax → App\\Modules\\Reports\\Services\\ReportQueryService',
+        // Kalender Pajak memakai angka PPN dari laporan yang sama dengan yang dilihat pengguna.
+        'Tax → App\\Modules\\Reports\\Services\\Tax\\VatMonthlyService',
         'Tax → App\\Modules\\Journal\\Services\\SystemJournalBuilder',
         // Pemotongan PPh (add-on Pajak, Fase 3): tarif, akun, dan bukti potongnya hanya diatur di modul Pajak.
         'CashBank → App\\Modules\\Tax\\Services\\WithholdingService',

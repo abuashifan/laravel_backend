@@ -263,11 +263,11 @@ class UmkmTaxTest extends SalesTestCase
         $this->assertTrue($has('check', 'Isi tahun terdaftar NPWP'));
     }
 
-    public function test_due_date_skips_the_weekend(): void
+    public function test_due_date_skips_weekends_and_holidays(): void
     {
         $calculator = app(UmkmTaxCalculator::class);
-        // 15 November 2026 hari Minggu, 15 Agustus 2026 hari Sabtu.
-        $this->assertSame(['2026-11-16', '2026-08-17', '2027-01-15'], [$calculator->dueDate('2026-10'), $calculator->dueDate('2026-07'), $calculator->dueDate('2026-12')]);
+        // 15 November 2026 hari Minggu. 15 Agustus 2026 hari Sabtu, dan 17 Agustus libur nasional.
+        $this->assertSame(['2026-11-16', '2026-08-18', '2027-01-15'], [$calculator->dueDate('2026-10'), $calculator->dueDate('2026-07'), $calculator->dueDate('2026-12')]);
     }
 
     private function profile(string $entity, string $scheme = 'final', ?int $year = 2020): void

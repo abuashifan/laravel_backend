@@ -71,12 +71,12 @@ class IncomeVatDifferenceTest extends SalesTestCase
 
         $report = $this->report();
         $lines = collect($report['lines'])->pluck('amount', 'key')->all();
-        $lpgRevenue = 1400000 - 1360; // PPN 1,1/101,1 dari 125.000, dikeluarkan dari harga
+        $lpgRevenue = 1400000 - 1360.04; // PPN 1,1/101,1 dari 125.000, dikeluarkan dari harga
         $this->assertEquals([
-            // Retur 1 barang tanpa PPN dan 40 tabung (PPN 544); retur barang kena PPN biasa tidak menimbulkan selisih.
-            'other_income' => -25000, 'pos_sales' => -90000, 'sales_returns' => 200000 + (560000 - 544 - 50000), 'settlement_discount' => 5000,
+            // Retur 1 barang tanpa PPN dan 40 tabung (PPN 544,02); retur barang kena PPN biasa tidak menimbulkan selisih.
+            'other_income' => -25000, 'pos_sales' => -90000, 'sales_returns' => 200000 + (560000 - 544.02 - 50000), 'settlement_discount' => 5000,
             'untaxed_with_reason' => -300000, 'untaxed_without_reason' => -400000,
-            'lpg_margin' => -($lpgRevenue - 125000), 'untaxed_goods' => -50000,
+            'lpg_margin' => -round($lpgRevenue - 125000, 2), 'untaxed_goods' => -50000,
         ], $lines);
         $this->assertEquals(900000 + 75000 + 100000, $report['vat_base']);
         $this->assertEquals($report['vat_base'], round($report['revenue'] + array_sum($lines), 2));

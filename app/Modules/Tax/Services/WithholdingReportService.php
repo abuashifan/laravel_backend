@@ -2,11 +2,14 @@
 
 namespace App\Modules\Tax\Services;
 
+use App\Modules\MasterData\Models\Contact;
 use App\Modules\Tax\Models\TaxPayment;
 use App\Modules\Tax\Models\TaxWithholding;
 use App\Shared\AccountMapping\AccountMappingKey;
 use App\Shared\Audit\AuditLogService;
 use App\Shared\Exceptions\ApiException;
+use App\Shared\Tenant\TenantContext;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 /** Daftar bukti potong setahun, yang harus disetor per bulan, dan pencatatan nomor buktinya. */
@@ -19,15 +22,30 @@ class WithholdingReportService
     public function __construct(
         private readonly WithholdingService $withholdings,
         private readonly TaxPaymentService $payments,
+        private readonly TaxProfileService $profiles,
+        private readonly TenantContext $tenantContext,
         private readonly AuditLogService $audit,
     ) {}
 
     /** @return array<string,mixed> */
     public function year(int $year): array
     {
-        $rows = TaxWithholding::query()->where('status', 'posted')->where('period', 'like', $year.'-%')->orderByDesc('withheld_on')->orderByDesc('id')->get();
+        $rows = $this->slips($year);
         $made = $rows->where('direction', TaxWithholding::MADE);
+        $contacts = Contact::query()->whereIn('id', $made->pluck('contact_id')->filter()->unique())->get()->keyBy('id');
 
+        return [
+            'year' => $year,
+            'obligations' => $this->obligations($year),
+            'company_issues' => $made->contains(fn (TaxWithholding $row): bool => blank($row->proof_number)) ? $this->companyIssues() : [],
+            'made' => $made->values()->map(fn (TaxWithholding $row): array => $this->item($row) + ['issues' => $this->slipIssues($row, $contacts->get($row->contact_id))])->all(),
+            'received' => $rows->where('direction', TaxWithholding::RECEIVED)->values()->map(fn (TaxWithholding $row): array => $this->item($row) + ['issues' => []])->all(),
+        ];
+    }
+
+    /** @return list<array<string,mixed>> yang harus disetor per bulan dan jenis, terbaru dulu */
+    public function obligations(int $year): array
+    {
         $deposits = [];
         foreach (array_keys(self::LABELS) as $type) {
             foreach ($this->payments->of($type, (string) $year) as $payment) {
@@ -35,29 +53,23 @@ class WithholdingReportService
             }
         }
         // Bulan yang setorannya ada tetapi bukti potongnya sudah dibatalkan semua tetap tampil sebagai kelebihan.
-        $groups = $made->groupBy(fn (TaxWithholding $row): string => "{$row->period}|{$row->tax_type}");
-        $keys = collect(array_keys($deposits))->merge($groups->keys())->unique()->sortDesc();
+        $groups = $this->slips($year)->where('direction', TaxWithholding::MADE)->groupBy(fn (TaxWithholding $row): string => "{$row->period}|{$row->tax_type}");
 
-        return [
-            'year' => $year,
-            'obligations' => $keys->map(function (string $key) use ($groups, $deposits): array {
-                [$period, $type] = explode('|', $key);
-                $due = round((float) ($groups->get($key)?->sum('tax_amount') ?? 0), 2);
-                $paid = round((float) collect($deposits[$key] ?? [])->sum('amount'), 2);
+        return collect(array_keys($deposits))->merge($groups->keys())->unique()->sortDesc()->map(function (string $key) use ($groups, $deposits): array {
+            [$period, $type] = explode('|', $key);
+            $due = round((float) ($groups->get($key)?->sum('tax_amount') ?? 0), 2);
+            $paid = round((float) collect($deposits[$key] ?? [])->sum('amount'), 2);
 
-                return [
-                    'period' => $period, 'tax_type' => $type,
-                    'count' => $groups->get($key)?->count() ?? 0,
-                    'due' => $due, 'paid' => $paid,
-                    'remaining' => max(0.0, round($due - $paid, 2)),
-                    'overpaid' => max(0.0, round($paid - $due, 2)),
-                    'due_date' => $this->withholdings->dueDate($period, $type),
-                    'payments' => array_map($this->payments->payload(...), $deposits[$key] ?? []),
-                ];
-            })->values()->all(),
-            'made' => $made->values()->map($this->item(...))->all(),
-            'received' => $rows->where('direction', TaxWithholding::RECEIVED)->values()->map($this->item(...))->all(),
-        ];
+            return [
+                'period' => $period, 'tax_type' => $type,
+                'count' => $groups->get($key)?->count() ?? 0,
+                'due' => $due, 'paid' => $paid,
+                'remaining' => max(0.0, round($due - $paid, 2)),
+                'overpaid' => max(0.0, round($paid - $due, 2)),
+                'due_date' => $this->withholdings->dueDate($period, $type),
+                'payments' => array_map($this->payments->payload(...), $deposits[$key] ?? []),
+            ];
+        })->values()->all();
     }
 
     /** @param  array{proof_number:?string,proof_date:?string}  $data */
@@ -94,6 +106,55 @@ class WithholdingReportService
         });
 
         return (int) substr($payment->period, 0, 4);
+    }
+
+    /** @return Collection<int,TaxWithholding> */
+    private function slips(int $year): Collection
+    {
+        return TaxWithholding::query()->where('status', 'posted')->where('period', 'like', $year.'-%')->orderByDesc('withheld_on')->orderByDesc('id')->get();
+    }
+
+    /** @return list<string> data perusahaan yang diminta di setiap bukti potong (PER-11/PJ/2025 Pasal 18 ayat 2 huruf m-n) */
+    private function companyIssues(): array
+    {
+        $profile = $this->profiles->profile();
+        $issues = [];
+        if ($issue = $this->numberIssue('NPWP perusahaan', $this->tenantContext->company()?->tax_number)) {
+            $issues[] = $issue.' Isi di Pengaturan, Perusahaan.';
+        }
+        if (blank($profile->nitku)) {
+            $issues[] = 'NITKU belum diisi. Isi di Profil Pajak.';
+        }
+        if (blank($profile->signer_name)) {
+            $issues[] = 'Nama penanda tangan belum diisi. Isi di Profil Pajak.';
+        }
+
+        return $issues;
+    }
+
+    /** @return list<string> yang masih kurang sebelum bukti potongnya dibuat di Coretax */
+    private function slipIssues(TaxWithholding $row, ?Contact $contact): array
+    {
+        if (filled($row->proof_number)) {
+            return [];
+        }
+        $issue = $this->numberIssue('NPWP atau NIK penerima', $row->contact_tax_number ?: $contact?->tax_number);
+        // Tarif dua kali hanya untuk PPh 23, dan dihitung saat dokumennya diposting.
+        $late = $row->tax_type === TaxPayment::PPH_23 && blank($row->contact_tax_number) && filled($contact?->tax_number)
+            ? 'Dipotong dengan tarif tanpa NPWP, padahal sekarang NPWP-nya sudah ada di kontak. Periksa tarifnya.' : null;
+
+        return array_values(array_filter([$issue === null ? null : $issue.' Isi di data kontaknya.', $late]));
+    }
+
+    private function numberIssue(string $label, ?string $number): ?string
+    {
+        $digits = strlen((string) preg_replace('/\D/', '', (string) $number));
+
+        return match (true) {
+            $digits === 0 => "{$label} belum diisi.",
+            $digits !== 16 => "{$label} berisi {$digits} angka, sedangkan Coretax memakai 16 angka.",
+            default => null,
+        };
     }
 
     /** Baris bulan itu dikunci supaya dua orang tidak menyetor sisa yang sama. */
