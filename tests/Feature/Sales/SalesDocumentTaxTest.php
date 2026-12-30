@@ -99,22 +99,23 @@ class SalesDocumentTaxTest extends SalesTestCase
     public function test_lpg_tax_is_taken_from_the_margin_and_already_in_the_price(): void
     {
         $lpg = $this->lpg();
-        // Contoh resmi lampiran PMK 62/2022: 5.000 tabung, harga agen 14.000, HJE 12.750.
+        // Contoh lampiran PMK 62/2022: 5.000 tabung, harga agen 14.000, HJE 12.750. Di sana 68.001 (dibulatkan ke bawah);
+        // Finlite membulatkan biasa ke dua angka di belakang koma.
         $id = $this->invoice(['is_taxable' => true], ['product_id' => $lpg, 'quantity' => 5000, 'unit_price' => 14000, 'tax_id' => $this->ppn], '2026-05-20');
         $this->patchJson('/api/sales/invoices/'.$id.'/post', [], $this->ctx['headers'])->assertOk();
         $invoice = SalesInvoice::query()->with('lines')->findOrFail($id);
-        $this->assertEquals([69931999.0, 68001.0, 70000000.0, 6250000.0], [(float) $invoice->subtotal_after_discount, (float) $invoice->tax_total, (float) $invoice->grand_total, (float) $invoice->tax_base_total]);
+        $this->assertEquals([69931998.02, 68001.98, 70000000.0, 6250000.0], [(float) $invoice->subtotal_after_discount, (float) $invoice->tax_total, (float) $invoice->grand_total, (float) $invoice->tax_base_total]);
         $this->assertEquals([1.1, 12750.0], [(float) $invoice->lines[0]->tax_rate, (float) $invoice->lines[0]->tax_reference_price]);
         $journal = DB::connection('tenant')->table('journal_entry_lines')->where('journal_entry_id', $invoice->journal_entry_id)->orderBy('line_order')->get();
-        $this->assertEquals([[70000000.0, 0.0], [0.0, 69931999.0], [0.0, 68001.0]], $journal->map(fn ($l) => [(float) $l->debit, (float) $l->credit])->all());
+        $this->assertEquals([[70000000.0, 0.0], [0.0, 69931998.02], [0.0, 68001.98]], $journal->map(fn ($l) => [(float) $l->debit, (float) $l->credit])->all());
 
         // HJE yang naik setelahnya hanya berlaku untuk dokumen sejak tanggal itu.
         $later = $this->invoice(['is_taxable' => true], ['product_id' => $lpg, 'quantity' => 1, 'unit_price' => 15500], '2026-06-02');
-        $this->assertEquals(16.0, (float) SalesInvoice::query()->findOrFail($later)->tax_total);
+        $this->assertEquals(16.32, (float) SalesInvoice::query()->findOrFail($later)->tax_total);
 
         // Retur sebagian membalik PPN sebanding.
         $return = $this->postJson('/api/sales/returns/from-invoice/'.$id, ['return_date' => '2026-05-21', 'lines' => [['sales_invoice_line_id' => $invoice->lines[0]->id, 'quantity' => 2500]]], $this->ctx['headers'])->assertCreated()->json('data');
-        $this->assertEquals([35000000.0, 34000.5, 34965999.5], [$return['grand_total'], $return['tax_total'], $return['subtotal_before_discount']]);
+        $this->assertEquals([35000000.0, 34000.99, 34965999.01], [$return['grand_total'], $return['tax_total'], $return['subtotal_before_discount']]);
     }
 
     public function test_lpg_sold_at_or_below_the_reference_price_has_no_tax(): void
@@ -145,8 +146,8 @@ class SalesDocumentTaxTest extends SalesTestCase
         $payload['header_discount_value'] = 5;
         $this->patchJson('/api/sales/invoices/'.$id, $payload, $this->ctx['headers'])->assertOk();
         $invoice->refresh();
-        // LPG dibayar 1.330.000, selisih 55.000 -> 598; barang lain 570.000 x 11% = 62.700.
-        $this->assertEquals([63298.0, 1962700.0, 625000.0], [(float) $invoice->tax_total, (float) $invoice->grand_total, (float) $invoice->tax_base_total]);
+        // LPG dibayar 1.330.000, selisih 55.000 -> 598,42; barang lain 570.000 x 11% = 62.700.
+        $this->assertEquals([63298.42, 1962700.0, 625000.0], [(float) $invoice->tax_total, (float) $invoice->grand_total, (float) $invoice->tax_base_total]);
         $this->assertEquals((float) $invoice->grand_total, (float) $invoice->subtotal_after_discount + (float) $invoice->tax_total);
         $account = ChartOfAccount::query()->create(['account_code' => '4120', 'account_name' => 'Diskon', 'account_type' => 'revenue', 'normal_balance' => 'debit', 'is_postable' => true, 'is_active' => true]);
         AccountMapping::query()->create(['mapping_key' => 'sales.discount', 'module' => 'sales', 'account_id' => $account->id, 'is_required' => false, 'is_active' => true]);
@@ -155,7 +156,7 @@ class SalesDocumentTaxTest extends SalesTestCase
         $this->assertEquals((float) $sum->debit, (float) $sum->credit);
 
         $report = $this->getJson('/api/reports/tax/output-vat?start_date=2026-05-01&end_date=2026-05-31', $this->ctx['headers'])->assertOk()->json('data.totals');
-        $this->assertEquals([625000.0, 63298.0, 1962700.0], [$report['dpp'], $report['ppn'], $report['total']]);
+        $this->assertEquals([625000.0, 63298.42, 1962700.0], [$report['dpp'], $report['ppn'], $report['total']]);
         // Kode transaksinya berbeda, jadi dua baris e-Faktur.
         $rows = app(EfakturSalesExportService::class)->export([])['rows'];
         $this->assertSame([['570000', '62700', '632700', $invoice->invoice_number, ''], ['55000', '598', '1330000', $invoice->invoice_number, '05']], array_map(fn (array $row): array => array_slice($row, 6), $rows));
@@ -188,7 +189,7 @@ class SalesDocumentTaxTest extends SalesTestCase
         $invoice = SalesInvoice::query()->with('lines')->findOrFail($id);
         $this->assertEquals([11.0, 12.0, 1.1], $invoice->lines->map(fn ($l) => (float) $l->tax_rate)->all());
         // 11.000 + 12.000 + 1,1/101,1 dari (14.000 - 12.750); PPN LPG sudah di dalam harganya.
-        $this->assertEquals([23013.0, 237000.0], [(float) $invoice->tax_total, (float) $invoice->grand_total]);
+        $this->assertEquals([23013.6, 237000.0], [(float) $invoice->tax_total, (float) $invoice->grand_total]);
     }
 
     private function lpg(): int

@@ -99,7 +99,7 @@ class SalesCalculationService
 
     /**
      * PPN dari selisih harga jual di atas harga acuan, sudah termasuk di dalam harga (LPG 3 kg, PMK 62/2022
-     * Pasal 6): tarif/(100+tarif), dibulatkan ke bawah seperti contoh di lampirannya. Yang dibayar pelanggan
+     * Pasal 6): tarif/(100+tarif), dibulatkan biasa ke dua angka di belakang koma. Yang dibayar pelanggan
      * tidak berubah; PPN dikeluarkan dari nilai penjualan sehingga subtotal + PPN = total baris.
      */
     private function withMarginTax(array $line, float $discountFactor, int $precision): array
@@ -107,7 +107,7 @@ class SalesCalculationService
         $payable = (float) $line['subtotal_after_discount'];
         $rate = (float) ($line['tax_rate'] ?? 0);
         $base = max(0.0, $this->round($payable * $discountFactor - (float) $line['quantity'] * (float) $line['tax_reference_price'], $precision));
-        $tax = floor(round($base * $rate / (100 + $rate), 6));
+        $tax = $this->round($base * $rate / (100 + $rate), $precision);
 
         return array_merge($line, [
             'gross_amount' => $this->round((float) $line['gross_amount'] - $tax, $precision),
