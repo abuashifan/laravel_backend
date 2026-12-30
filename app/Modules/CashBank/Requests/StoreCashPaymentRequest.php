@@ -29,6 +29,8 @@ class StoreCashPaymentRequest extends FormRequest
             'lines.*.department_id' => ['nullable', 'integer'],
             'lines.*.project_id' => ['nullable', 'integer'],
             'lines.*.line_order' => ['nullable', 'integer', 'min:1'],
+            'lines.*.withholding_code' => ['nullable', 'string', 'max:60'],
+            'lines.*.withholding_base' => ['nullable', 'numeric', 'gt:0'],
             'metadata' => ['nullable', 'array'],
         ];
     }

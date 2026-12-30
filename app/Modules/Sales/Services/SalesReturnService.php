@@ -99,7 +99,9 @@ class SalesReturnService
             return ['refundable_amount' => 0.0, 'refunded_amount' => $refunded];
         }
 
-        $overpaid = max(0.0, (float) $invoice->paid_amount + (float) $invoice->settlement_discount_amount + (float) $invoice->returned_amount - (float) $invoice->grand_total);
+        $overpaid = max(0.0, (float) $invoice->paid_amount + (float) $invoice->settlement_discount_amount + (float) $invoice->withheld_amount + (float) $invoice->returned_amount - (float) $invoice->grand_total);
+        // PPh yang dipotong pelanggan sudah disetor ke negara, bukan diterima kita, jadi tidak dikembalikan sebagai uang.
+        $overpaid = min($overpaid, (float) $invoice->paid_amount + (float) $invoice->settlement_discount_amount);
         $invoiceRefunded = (float) SalesReturnRefund::query()->where('sales_invoice_id', $invoice->id)->where('status', 'posted')->sum('amount');
         $refundable = max(0.0, min((float) $return->grand_total - $refunded, $overpaid - $invoiceRefunded));
 
@@ -636,7 +638,7 @@ class SalesReturnService
         if ($return->sales_invoice_id && ($invoice = SalesInvoice::query()->lockForUpdate()->find($return->sales_invoice_id)) && $invoice->status !== 'void') {
             $invoice->returned_amount = max(0, (float) $invoice->returned_amount - (float) $return->grand_total);
             $maximumDue = round((float) $invoice->grand_total - (float) $invoice->returned_amount
-                - (float) $invoice->paid_amount - (float) $invoice->settlement_discount_amount, 2);
+                - (float) $invoice->paid_amount - (float) $invoice->settlement_discount_amount - (float) $invoice->withheld_amount, 2);
             $invoice->balance_due = max(0, min($maximumDue, round((float) $invoice->balance_due + (float) $return->grand_total, 2)));
             if ($invoice->balance_due > 0) {
                 $invoice->status = $invoice->paid_amount > 0 ? 'partially_paid' : 'posted';

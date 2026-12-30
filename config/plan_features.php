@@ -147,6 +147,8 @@ return [
             'tax.profile.edit',
             'tax.umkm.edit',
             'tax.umkm.approve',
+            'tax.withholding.edit',
+            'tax.withholding.approve',
         ],
 
     ],

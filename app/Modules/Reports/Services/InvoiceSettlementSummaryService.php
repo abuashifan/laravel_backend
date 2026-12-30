@@ -13,7 +13,8 @@ use Illuminate\Support\Facades\DB;
  * sudah dibayar tunai/transfer, dipakai dari uang muka, dipotong sebagai diskon pelunasan,
  * diretur, dan berapa sisanya, per pelanggan/pemasok dan per faktur. Pembayaran dihitung sampai
  * tanggal `as_of` (default hari ini). Diskon pelunasan adalah potongan saat pelunasan,
- * terpisah dari diskon yang sudah ada di faktur (yang ikut dalam total faktur).
+ * terpisah dari diskon yang sudah ada di faktur (yang ikut dalam total faktur). PPh yang dipotong
+ * pelanggan punya kolom sendiri karena bukan diskon: bisa dikreditkan atau sudah menjadi pajak kita.
  */
 class InvoiceSettlementSummaryService
 {
@@ -29,14 +30,14 @@ class InvoiceSettlementSummaryService
             'pay' => 'sales_receipts', 'pay_date' => 'receipt_date', 'pay_fk' => 'sales_receipt_id', 'pay_lines' => 'sales_receipt_lines', 'doc_fk' => 'sales_invoice_id',
             'alloc' => 'customer_deposit_allocations',
             'ret' => 'sales_returns', 'ret_fk' => 'sales_invoice_id', 'ret_date' => 'return_date',
-            'refund' => 'sales_return_refunds', 'refund_fk' => 'sales_invoice_id',
+            'refund' => 'sales_return_refunds', 'refund_fk' => 'sales_invoice_id', 'withheld' => true,
         ],
         self::TYPE_PURCHASE => [
             'doc' => 'vendor_bills', 'date' => 'bill_date', 'number' => 'bill_number', 'party' => 'vendor_id',
             'pay' => 'vendor_payments', 'pay_date' => 'payment_date', 'pay_fk' => 'vendor_payment_id', 'pay_lines' => 'vendor_payment_lines', 'doc_fk' => 'vendor_bill_id',
             'alloc' => 'vendor_deposit_allocations',
             'ret' => 'purchase_returns', 'ret_fk' => 'vendor_bill_id', 'ret_date' => 'return_date',
-            'refund' => 'purchase_return_refunds', 'refund_fk' => 'vendor_bill_id',
+            'refund' => 'purchase_return_refunds', 'refund_fk' => 'vendor_bill_id', 'withheld' => false,
         ],
     ];
 
@@ -72,10 +73,11 @@ class InvoiceSettlementSummaryService
             $grand = (float) $d->grand_total;
             $cash = (float) ($paid[$id]['cash'] ?? 0);
             $discount = (float) ($paid[$id]['discount'] ?? 0);
+            $withheld = (float) ($paid[$id]['withheld'] ?? 0);
             $deposit = (float) ($alloc[$id]['amount'] ?? 0);
             $returned = (float) ($returns[$id]['amount'] ?? 0);
             $refunded = (float) ($refunds[$id]['amount'] ?? 0);
-            $outstanding = round($grand - $cash - $discount - $deposit - $returned + $refunded, 2);
+            $outstanding = round($grand - $cash - $discount - $withheld - $deposit - $returned + $refunded, 2);
             $lastPayment = collect([$paid[$id]['last'] ?? null, $alloc[$id]['last'] ?? null])->filter()->map(fn ($x) => substr((string) $x, 0, 10))->max();
             $date = substr((string) $d->date, 0, 10);
             $due = $d->due_date ? substr((string) $d->due_date, 0, 10) : null;
@@ -91,6 +93,7 @@ class InvoiceSettlementSummaryService
                 'cash_paid' => round($cash, 2),
                 'deposit_used' => round($deposit, 2),
                 'settlement_discount' => round($discount, 2),
+                'withheld' => round($withheld, 2),
                 'returned' => round($returned, 2),
                 'refunded' => round($refunded, 2),
                 'outstanding' => $outstanding,
@@ -138,6 +141,7 @@ class InvoiceSettlementSummaryService
             'cash_paid' => $sum('cash_paid'),
             'deposit_used' => $sum('deposit_used'),
             'settlement_discount' => $sum('settlement_discount'),
+            'withheld' => $sum('withheld'),
             'returned' => $sum('returned'),
             'refunded' => $sum('refunded'),
             'outstanding' => $sum('outstanding'),
@@ -149,9 +153,9 @@ class InvoiceSettlementSummaryService
     /**
      * Pembayaran terposting per faktur/tagihan sampai tanggal `as_of`: tunai dan diskon pelunasan.
      *
-     * @param  array<string,string>  $c
+     * @param  array<string,string|bool>  $c
      * @param  int[]  $ids
-     * @return array<int,array{cash:float,discount:float,last:?string}>
+     * @return array<int,array{cash:float,discount:float,withheld:float,last:?string}>
      */
     private function payments(array $c, array $ids, string $asOf): array
     {
@@ -162,10 +166,10 @@ class InvoiceSettlementSummaryService
             ->join($c['pay'].' as r', 'r.id', '=', 'l.'.$c['pay_fk'])
             ->where('r.status', 'posted')->whereDate('r.'.$c['pay_date'], '<=', $asOf)
             ->whereIn('l.'.$c['doc_fk'], $ids)
-            ->selectRaw('l.'.$c['doc_fk'].' as doc, SUM(l.amount) as cash, SUM(COALESCE(l.settlement_discount_amount, 0)) as discount, MAX(r.'.$c['pay_date'].') as last')
+            ->selectRaw('l.'.$c['doc_fk'].' as doc, SUM(l.amount) as cash, SUM(COALESCE(l.settlement_discount_amount, 0)) as discount, '.($c['withheld'] ? 'SUM(l.withholding_amount)' : '0').' as withheld, MAX(r.'.$c['pay_date'].') as last')
             ->groupBy('l.'.$c['doc_fk'])->get();
         foreach ($lines as $r) {
-            $out[(int) $r->doc] = ['cash' => (float) $r->cash, 'discount' => (float) $r->discount, 'last' => $r->last];
+            $out[(int) $r->doc] = ['cash' => (float) $r->cash, 'discount' => (float) $r->discount, 'withheld' => (float) $r->withheld, 'last' => $r->last];
         }
 
         // Dokumen lama tanpa baris: pembayaran di header.
@@ -176,8 +180,8 @@ class InvoiceSettlementSummaryService
             ->selectRaw('r.'.$c['doc_fk'].' as doc, SUM(r.amount) as cash, MAX(r.'.$c['pay_date'].') as last')
             ->groupBy('r.'.$c['doc_fk'])->get();
         foreach ($headers as $r) {
-            $prev = $out[(int) $r->doc] ?? ['cash' => 0.0, 'discount' => 0.0, 'last' => null];
-            $out[(int) $r->doc] = ['cash' => $prev['cash'] + (float) $r->cash, 'discount' => $prev['discount'], 'last' => max((string) $prev['last'], (string) $r->last) ?: null];
+            $prev = $out[(int) $r->doc] ?? ['cash' => 0.0, 'discount' => 0.0, 'withheld' => 0.0, 'last' => null];
+            $out[(int) $r->doc] = ['cash' => $prev['cash'] + (float) $r->cash, 'discount' => $prev['discount'], 'withheld' => $prev['withheld'], 'last' => max((string) $prev['last'], (string) $r->last) ?: null];
         }
 
         return $out;

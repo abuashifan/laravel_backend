@@ -4,6 +4,8 @@ namespace App\Modules\CashBank\Services;
 
 use App\Modules\CashBank\Models\CashPayment;
 use App\Modules\Journal\Models\JournalEntry;
+use App\Modules\Tax\Models\TaxWithholding;
+use App\Modules\Tax\Services\WithholdingService;
 use App\Shared\Api\AppliesListQuery;
 use App\Shared\Api\AttachesCreatorNames;
 use App\Shared\Audit\AuditLogService;
@@ -49,6 +51,7 @@ class CashPaymentService
         private readonly TransactionDateGuardService $dateGuardService,
         private readonly CashBankAccountService $cashBankAccountService,
         private readonly TransactionVoidEffectService $voidEffectService,
+        private readonly WithholdingService $withholdings,
         private readonly ?AuditLogService $auditLogService = null,
     ) {}
 
@@ -98,21 +101,7 @@ class CashPaymentService
                 'created_by' => auth()->id(),
             ]));
 
-            $lines = $data['lines'] ?? [];
-            if ($lines === []) {
-                throw ApiException::make('LINES_REQUIRED', 'Cash payment lines are required.', 422);
-            }
-
-            $sum = 0.0;
-            foreach ($lines as $ln) {
-                $sum += (float) ($ln['amount'] ?? 0);
-            }
-
-            if (abs($sum - (float) $data['amount']) > 0.01) {
-                throw ApiException::make('AMOUNT_MISMATCH', 'Header amount must equal sum(lines.amount).', 422, [
-                    'amount' => ['Header amount must equal sum of lines.'],
-                ], ['lines_sum' => $sum]);
-            }
+            $lines = $this->checkedLines($data['lines'] ?? [], (float) $data['amount'], (string) $data['payment_date'], $data['contact_id'] ?? null);
 
             $payment->lines()->createMany(array_map(function ($ln) {
                 return array_merge($ln, [
@@ -144,7 +133,13 @@ class CashPaymentService
                 throw ApiException::make('LINES_REQUIRED', 'Cash payment lines are required.', 422);
             }
 
+            $date = $payment->payment_date->toDateString();
+            $this->withholdings->assertUnchanged($payment->lines, $date, $payment->contact_id);
             $journal = $this->journal($payment);
+            $this->withholdings->record([
+                'direction' => TaxWithholding::MADE, 'source_type' => 'cash_payment', 'source_id' => (int) $payment->id,
+                'source_number' => $payment->payment_number, 'date' => $date, 'contact_id' => $payment->contact_id,
+            ], $payment->lines);
             $payment->status = 'posted';
             $payment->journal_entry_id = $journal->id;
             $payment->posted_by = auth()->id();
@@ -168,6 +163,7 @@ class CashPaymentService
                 $this->assertEditableSource($payment);
             }
             $this->guardDate((string) $payment->payment_date, 'void');
+            $this->withholdings->cancel('cash_payment', (int) $payment->id);
 
             $journalIds = $this->voidEffectService->voidJournalsForSource('cash_payment', (int) $payment->id, $reason);
             $payment->status = 'void';
@@ -209,6 +205,7 @@ class CashPaymentService
             $wasPosted = $payment->status === 'posted';
             if ($wasPosted) {
                 $this->guardDate((string) $payment->payment_date, 'void');
+                $this->withholdings->cancel('cash_payment', (int) $payment->id);
                 $this->voidEffectService->voidJournalsForSource('cash_payment', (int) $payment->id, 'Diedit setelah posting');
                 $payment->status = 'draft';
                 $payment->journal_entry_id = null;
@@ -267,21 +264,14 @@ class CashPaymentService
             throw ApiException::make('CASH_BANK_ACCOUNT_REQUIRED', 'Cash/bank account must be a cash/bank marked COA.', 422);
         }
 
-        $lines = $data['lines'] ?? $payment->lines()->get()->map(fn ($line) => $line->only(['account_id', 'amount', 'description', 'department_id', 'project_id', 'line_order']))->all();
-        if ($lines === []) {
-            throw ApiException::make('LINES_REQUIRED', 'Cash payment lines are required.', 422);
-        }
+        $lines = $data['lines'] ?? $payment->lines()->get()->map(fn ($line) => $line->only(['account_id', 'amount', 'description', 'department_id', 'project_id', 'line_order', 'withholding_code', 'withholding_base']))->all();
 
-        $amount = (float) ($data['amount'] ?? $payment->amount);
-        $sum = 0.0;
-        foreach ($lines as $ln) {
-            $sum += (float) ($ln['amount'] ?? 0);
-        }
-        if (abs($sum - $amount) > 0.01) {
-            throw ApiException::make('AMOUNT_MISMATCH', 'Header amount must equal sum(lines.amount).', 422, [
-                'amount' => ['Header amount must equal sum of lines.'],
-            ], ['lines_sum' => $sum]);
-        }
+        $lines = $this->checkedLines(
+            $lines,
+            (float) ($data['amount'] ?? $payment->amount),
+            (string) ($data['payment_date'] ?? $payment->payment_date->toDateString()),
+            array_key_exists('contact_id', $data) ? $data['contact_id'] : $payment->contact_id,
+        );
 
         $header = $data;
         unset($header['lines'], $header['status']);
@@ -295,6 +285,28 @@ class CashPaymentService
         $payment->lines()->createMany(array_map(fn ($ln) => array_merge($ln, ['line_order' => (int) ($ln['line_order'] ?? 1)]), $lines));
 
         return $payment->refresh()->load('lines', 'contact', 'cashBankAccount');
+    }
+
+    /**
+     * Hitung pemotongan PPh tiap baris, lalu cocokkan dengan uang yang keluar: jumlah baris dikurangi PPh yang dipotong.
+     *
+     * @param  list<array<string,mixed>>  $lines
+     * @return list<array<string,mixed>>
+     */
+    private function checkedLines(array $lines, float $amount, string $date, ?int $contactId): array
+    {
+        if ($lines === []) {
+            throw ApiException::make('LINES_REQUIRED', 'Cash payment lines are required.', 422);
+        }
+        $lines = $this->withholdings->calculateLines($lines, $date, $contactId);
+        $sum = (float) array_sum(array_map(fn (array $line): float => (float) ($line['amount'] ?? 0) - (float) $line['withholding_amount'], $lines));
+        if (abs($sum - $amount) > 0.01) {
+            throw ApiException::make('AMOUNT_MISMATCH', 'Jumlah kas keluar harus sama dengan jumlah semua baris dikurangi PPh yang dipotong.', 422, [
+                'amount' => ['Jumlah kas keluar tidak sama dengan jumlah baris dikurangi PPh yang dipotong.'],
+            ], ['lines_sum' => $sum]);
+        }
+
+        return $lines;
     }
 
     private function journal(CashPayment $payment): JournalEntry
@@ -334,6 +346,17 @@ class CashPaymentService
                 'department_id' => $ln->department_id,
                 'project_id' => $ln->project_id,
             ];
+        }
+
+        $withheld = [];
+        foreach ($payment->lines as $ln) {
+            if ((float) $ln->withholding_amount > 0) {
+                $account = $this->withholdings->payableAccount($ln->withholding_code);
+                $withheld[$account] = ($withheld[$account] ?? 0.0) + (float) $ln->withholding_amount;
+            }
+        }
+        foreach ($withheld as $account => $amount) {
+            $lines[] = ['account_id' => $account, 'description' => 'PPh dipotong '.$payment->payment_number, 'debit' => 0, 'credit' => $amount, 'line_order' => $order++];
         }
 
         $lines[] = [

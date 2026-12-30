@@ -17,7 +17,7 @@ class SalesReceiptLine extends Model
 
     protected $guarded = [];
 
-    protected $casts = ['metadata' => 'array'];
+    protected $casts = ['metadata' => 'array', 'withholding_base' => 'float', 'withholding_rate' => 'float', 'withholding_amount' => 'float'];
 
     public function salesReceipt(): BelongsTo
     {

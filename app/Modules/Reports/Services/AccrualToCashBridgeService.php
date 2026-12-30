@@ -21,6 +21,7 @@ use Illuminate\Support\Facades\DB;
  *   = tagihan bersih
  *   − kenaikan piutang usaha
  *   − diskon pelunasan (bukan kas)
+ *   − PPh yang dipotong pelanggan (bukan kas)
  *   − uang muka yang dipakai melunasi faktur (bukan kas)
  *   = kas diterima dari faktur, setelah retur dan pengembalian dana
  *   + uang muka pelanggan diterima (bersih)
@@ -62,7 +63,9 @@ class AccrualToCashBridgeService extends CashFlowDirectService
         // Diskon pelunasan: piutang berkurang lebih banyak daripada kas yang masuk.
         $receiptArCredit = $this->net($start, $end, $arIds, ['sales_receipt'], 'credit');
         $receiptCash = $this->net($start, $end, $cashIds, ['sales_receipt'], 'debit');
-        $settlementDiscount = $receiptArCredit - $receiptCash;
+        $withheld = (float) DB::connection('tenant')->table('sales_receipt_lines as l')->join('sales_receipts as r', 'r.id', '=', 'l.sales_receipt_id')
+            ->where('r.status', 'posted')->whereDate('r.receipt_date', '>=', $start)->whereDate('r.receipt_date', '<=', $end)->sum('l.withholding_amount');
+        $settlementDiscount = $receiptArCredit - $receiptCash - $withheld;
 
         $depositUsed = $this->net($start, $end, $arIds, ['customer_deposit_allocation'], 'credit');
         $depositNet = $this->net($start, $end, $cashIds, ['customer_deposit'], 'debit');
@@ -70,7 +73,7 @@ class AccrualToCashBridgeService extends CashFlowDirectService
         $rows = $this->cashBasis->totalsByRow($start, $end);
         $otherCash = $rows['other_income'];
 
-        $fromInvoices = $billed - $arChange - $settlementDiscount - $depositUsed;
+        $fromInvoices = $billed - $arChange - $settlementDiscount - $withheld - $depositUsed;
         $total = $fromInvoices + $depositNet + $otherCash;
 
         // Cek independen ke kas: mutasi akun kas dari sumber yang sama.
@@ -86,6 +89,7 @@ class AccrualToCashBridgeService extends CashFlowDirectService
             $this->line('billed', 'Tagihan bersih (faktur dikurangi retur)', $billed, 'subtotal'),
             $this->line('ar_increase', 'Dikurangi: kenaikan piutang usaha (faktur belum tertagih, dikurangi tagihan lama yang tertagih)', -$arChange),
             $this->line('settlement_discount', 'Dikurangi: diskon pelunasan (bukan kas)', -$settlementDiscount),
+            $this->line('withheld_tax', 'Dikurangi: PPh yang dipotong pelanggan (bukan kas)', -$withheld),
             $this->line('deposit_used', 'Dikurangi: uang muka yang dipakai melunasi faktur (kasnya sudah diterima lebih dulu)', -$depositUsed),
             $this->line('cash_from_invoices', 'Kas diterima dari faktur, setelah retur dan pengembalian dana', $fromInvoices, 'subtotal'),
             $this->line('deposit_received', 'Ditambah: uang muka pelanggan diterima (bersih dari pengembalian)', $depositNet),

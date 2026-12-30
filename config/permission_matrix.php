@@ -147,6 +147,7 @@ return [
         'features' => [
             'tax.profile' => ['Profil & tarif pajak', ['view', 'edit']],
             'tax.umkm' => ['PPh final UMKM (posting & setor = Approve)', ['view', 'edit', 'approve']],
+            'tax.withholding' => ['Bukti potong PPh (setor = Approve)', ['view', 'edit', 'approve']],
         ],
         'special' => [],
     ],

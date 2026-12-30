@@ -596,7 +596,7 @@ class CustomerDepositService
         if ($document && $document->status !== 'void') {
             $paid = max(0, round((float) $document->paid_amount - $amount, 2));
             // Nilai retur dan diskon pelunasan tetap mengurangi sisa, sama seperti saat pembayaran dibatalkan.
-            $settled = round((float) $document->returned_amount + $paid + (float) $document->settlement_discount_amount - (float) $document->grand_total, 2);
+            $settled = round((float) $document->returned_amount + $paid + (float) $document->settlement_discount_amount + (float) $document->withheld_amount - (float) $document->grand_total, 2);
             $returnRefunded = (float) SalesReturnRefund::query()->where('sales_invoice_id', $document->id)->where('status', 'posted')->sum('amount');
             if ($returnRefunded - max(0, $settled) > 0.004) {
                 throw ApiException::make('TRANSACTION_HAS_DEPENDENCY', 'Uang untuk retur faktur '.$document->invoice_number.' sudah dikembalikan. Batalkan pengembalian dana returnya lebih dulu.', 422);

@@ -106,6 +106,9 @@ class ModuleBoundariesTest extends TestCase
         // dibuat lewat pembangun jurnal sistem. Preseden keduanya ada di atas.
         'Tax → App\\Modules\\Reports\\Services\\ReportQueryService',
         'Tax → App\\Modules\\Journal\\Services\\SystemJournalBuilder',
+        // Pemotongan PPh (add-on Pajak, Fase 3): tarif, akun, dan bukti potongnya hanya diatur di modul Pajak.
+        'CashBank → App\\Modules\\Tax\\Services\\WithholdingService',
+        'Sales → App\\Modules\\Tax\\Services\\WithholdingService',
         // Rencana impor data, Fase 1: aturan tunggal yang tidak boleh
         // dilanggar adalah importer WAJIB lewat service dokumen yang sudah
         // ada, bukan menulis model langsung -- lihat
