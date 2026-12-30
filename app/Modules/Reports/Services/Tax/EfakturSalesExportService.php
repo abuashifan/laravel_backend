@@ -18,13 +18,11 @@ use Illuminate\Support\Facades\DB;
  * - MASA_PAJAK / TAHUN_PAJAK diturunkan dari tanggal faktur.
  * - KODE_TRANSAKSI hanya diisi untuk LPG 3 kg (05). Satu faktur pajak hanya boleh punya satu kode, jadi
  *   faktur yang mencampur LPG 3 kg dengan barang lain menjadi dua baris dengan REFERENSI yang sama.
+ * - Retur tidak ikut diekspor: nota retur dibuat pembeli di Coretax. Faktur yang diretur tetap diekspor utuh.
  * - Nilai rupiah dibulatkan ke bilangan bulat (DJP tanpa desimal / pemisah ribuan).
  */
 class EfakturSalesExportService
 {
-    /** Status faktur yang dianggap final/terposting (punya jurnal). */
-    private const POSTED_STATUSES = ['posted', 'partially_paid', 'paid'];
-
     /** Kolom CSV baku (urutan tetap). */
     public const HEADERS = [
         'NPWP',
@@ -53,7 +51,7 @@ class EfakturSalesExportService
             ->leftJoin('contacts as c', 'c.id', '=', 'si.customer_id')
             // PPN yang diisi manual tidak ditandai is_taxable, tetapi tetap masuk akun PPN.
             ->where(fn ($q) => $q->where('si.is_taxable', '=', 1)->orWhere('si.tax_total', '>', 0))
-            ->whereIn('si.status', self::POSTED_STATUSES)
+            ->whereIn('si.status', OutputVatReportService::POSTED_STATUSES)
             ->when($filters['start_date'] ?? null, fn ($q, $v) => $q->whereDate('si.invoice_date', '>=', $v))
             ->when($filters['end_date'] ?? null, fn ($q, $v) => $q->whereDate('si.invoice_date', '<=', $v))
             ->orderBy('si.invoice_date')
