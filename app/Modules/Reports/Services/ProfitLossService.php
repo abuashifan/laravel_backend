@@ -3,6 +3,7 @@
 namespace App\Modules\Reports\Services;
 
 use App\Modules\MasterData\Models\ChartOfAccount;
+use App\Shared\Reports\ClosingEntries;
 use App\Shared\Reports\Data\LedgerFilter;
 use App\Shared\Reports\Data\ProfitLossFilter;
 use Illuminate\Database\Query\Builder;
@@ -264,6 +265,8 @@ class ProfitLossService
             ->join('journal_entries as je', 'je.id', '=', 'jel.journal_entry_id')
             ->where('je.status', '=', 'posted')
             ->where('je.is_obsolete', '=', 0);
+
+        ClosingEntries::exclude($query);
 
         if ($this->visibilityService) {
             $query->whereIn('je.status', (array) config('report_visibility.reportable_journal_statuses', ['posted']));

@@ -2,6 +2,7 @@
 
 namespace App\Modules\Reports\Services;
 
+use App\Shared\Reports\ClosingEntries;
 use App\Shared\Reports\Data\AccountLedgerFilter;
 use App\Shared\Reports\Data\AccountLedgerLineData;
 use App\Shared\Reports\Data\LedgerFilter;
@@ -246,6 +247,7 @@ class AccountLedgerDetailService
             if ($filter->endDate) {
                 $query->whereDate('je.journal_date', '<=', $filter->endDate);
             }
+            ClosingEntries::onlyBefore($query, $filter->endDate);
         }
 
         if ($filter->departmentId !== null) {

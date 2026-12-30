@@ -26,6 +26,7 @@ class FiscalYearClosingService
         private readonly FiscalYearService $fiscalYearService,
         private readonly ProfitLossService $profitLossService,
         private readonly TrialBalanceService $trialBalanceService,
+        private readonly ClosingJournalService $closingJournal,
         private readonly AuditLogService $auditLogService,
     ) {}
 
@@ -48,7 +49,9 @@ class FiscalYearClosingService
         $fy->forceFill(['metadata' => $meta])->save();
 
         $net = $this->calculateRetainedEarnings($fiscalYearId);
+        $transferred = $this->closingJournal->amount($fy);
         $mapping = $this->retainedEarningsMapping();
+        $retainedAccount = $mapping?->account;
 
         $journalCount = DB::connection('tenant')->table('journal_entries')
             ->where('status', '=', 'posted')
@@ -68,9 +71,14 @@ class FiscalYearClosingService
                 'is_closed' => (bool) ($fy->is_closed ?? $fy->isClosed()),
             ],
             'net_profit_loss' => (float) $net,
+            // Laba tahun lama yang belum pernah dipindahkan ikut ditutup sekarang.
+            'prior_years_profit_loss' => round($transferred - $net, 2) + 0.0,
+            'transferred_amount' => $transferred,
             'retained_earnings_account' => [
                 'mapping_key' => AccountMappingKey::CLOSING_RETAINED_EARNINGS,
                 'account_id' => $mapping?->account_id,
+                'account_code' => $retainedAccount?->account_code,
+                'account_name' => $retainedAccount?->account_name,
             ],
             'journal_count' => (int) $journalCount,
             'warning_count' => count((array) ($validation['warnings'] ?? [])),
@@ -81,7 +89,7 @@ class FiscalYearClosingService
         $this->audit('fiscal_year.previewed', [
             'fiscal_year_id' => $fiscalYearId,
             'company_id' => $company->id,
-            'retained_earnings_amount' => (float) $net,
+            'retained_earnings_amount' => $transferred,
             'can_close' => (bool) ($validation['valid'] ?? false),
             'warnings' => $validation['warnings'] ?? [],
             'errors' => $validation['errors'] ?? [],
@@ -291,18 +299,21 @@ class FiscalYearClosingService
         $notes = isset($options['closing_notes']) ? (string) $options['closing_notes'] : null;
         $userId = auth()->id();
 
-        $retained = (float) $this->calculateRetainedEarnings($fiscalYearId);
+        $retained = 0.0;
         $mapping = $this->retainedEarningsMapping();
+        $journal = null;
 
         try {
-            DocumentLock::run($fy, function () use ($fy, $userId, $notes, $retained, $mapping): void {
+            DocumentLock::run($fy, function () use ($fy, $userId, $notes, &$retained, &$journal, $mapping): void {
                 if ($fy->status === 'closed' || (bool) $fy->is_closed) {
                     throw ApiException::make('FISCAL_YEAR_CLOSED', 'Tahun buku ini baru saja ditutup oleh pengguna lain.', 422);
                 }
 
-                DB::connection('tenant')->transaction(function () use ($fy, $userId, $notes, $retained, $mapping) {
+                // Jurnal penutup dan status tahun buku harus jadi bersama atau batal bersama.
+                DB::connection('tenant')->transaction(function () use ($fy, $userId, $notes, &$retained, &$journal, $mapping) {
+                    $retained = $this->closingJournal->amount($fy);
                     // Satu catatan per tahun; penutupan ulang setelah dibuka kembali memperbaruinya. Riwayatnya ada di audit log.
-                    FiscalYearClosing::query()->updateOrCreate(['fiscal_year_id' => (int) $fy->id], [
+                    $closing = FiscalYearClosing::query()->updateOrCreate(['fiscal_year_id' => (int) $fy->id], [
                         'reopened_by_user_id' => null,
                         'reopened_at' => null,
                         'closed_by_user_id' => $userId ? (int) $userId : null,
@@ -315,15 +326,18 @@ class FiscalYearClosingService
                             'company_id' => $fy->company_id,
                         ],
                     ]);
+
+                    $journal = $this->closingJournal->post($fy, $closing, (int) $mapping?->account_id);
+                    $closing->update(['closing_reference' => $journal?->journal_number]);
+
+                    $this->fiscalYearService->closeFiscalYear($fy, $userId ? (int) $userId : null);
+
+                    $fy->forceFill([
+                        'is_closed' => true,
+                        'locked_until' => $fy->end_date?->toDateString(),
+                        'reopened_at' => null,
+                    ])->save();
                 });
-
-                $this->fiscalYearService->closeFiscalYear($fy, $userId ? (int) $userId : null);
-
-                $fy->forceFill([
-                    'is_closed' => true,
-                    'locked_until' => $fy->end_date?->toDateString(),
-                    'reopened_at' => null,
-                ])->save();
             });
         } catch (Throwable $e) {
             $this->audit('fiscal_year.closed', [
@@ -339,6 +353,7 @@ class FiscalYearClosingService
             'fiscal_year_id' => $fiscalYearId,
             'company_id' => $company->id,
             'retained_earnings_amount' => $retained,
+            'journal_entry_id' => $journal?->id,
         ]);
 
         return [
@@ -346,6 +361,8 @@ class FiscalYearClosingService
             'fiscal_year_id' => (int) $fy->id,
             'retained_earnings_amount' => $retained,
             'retained_earnings_account_id' => $mapping?->account_id,
+            'journal_entry_id' => $journal?->id,
+            'journal_number' => $journal?->journal_number,
             'closed_at' => now()->toISOString(),
         ];
     }
@@ -379,7 +396,7 @@ class FiscalYearClosingService
 
         $userId = auth()->id();
 
-        DocumentLock::run($fy, function () use ($fy, $userId): void {
+        DocumentLock::run($fy, fn () => DB::connection('tenant')->transaction(function () use ($fy, $userId, $reason): void {
             if ($fy->status !== 'closed' && ! (bool) $fy->is_closed) {
                 throw ApiException::make('FISCAL_YEAR_NOT_CLOSED', 'Tahun buku ini baru saja dibuka kembali oleh pengguna lain.', 422);
             }
@@ -394,14 +411,15 @@ class FiscalYearClosingService
                 'locked_until' => null,
             ])->save();
 
-            FiscalYearClosing::query()
-                ->where('fiscal_year_id', $fy->id)
-                ->whereNull('reopened_at')
-                ->update([
+            $closing = FiscalYearClosing::query()->where('fiscal_year_id', $fy->id)->whereNull('reopened_at')->first();
+            if ($closing) {
+                $this->closingJournal->cancel($closing, 'Tahun buku '.$fy->year.' dibuka kembali: '.$reason);
+                $closing->update([
                     'reopened_by_user_id' => $userId ? (int) $userId : null,
                     'reopened_at' => now(),
                 ]);
-        });
+            }
+        }));
 
         $this->audit('fiscal_year.reopened', [
             'fiscal_year_id' => (int) $fy->id,
@@ -440,6 +458,23 @@ class FiscalYearClosingService
         }
 
         return (float) ($result['totals']['net_profit_or_loss'] ?? 0);
+    }
+
+    /** @return array{amount:float,journal_entry_id:?int,journal_number:?string}|null */
+    public function closingSummary(FiscalYear $fiscalYear): ?array
+    {
+        $closing = FiscalYearClosing::query()->where('fiscal_year_id', $fiscalYear->id)->whereNull('reopened_at')->first();
+        if (! $closing) {
+            return null;
+        }
+
+        $journal = $this->closingJournal->find($closing);
+
+        return [
+            'amount' => (float) $closing->retained_earnings_amount,
+            'journal_entry_id' => $journal?->id,
+            'journal_number' => $journal?->journal_number,
+        ];
     }
 
     public function isFiscalYearClosed(int $fiscalYearId): bool

@@ -48,6 +48,16 @@ class ReportPeriodResolver
         }
     }
 
+    /** Tanggal awal tahun buku yang memuat tanggal ini; tahun kalender bila tahun bukunya belum dibuat. */
+    public function fiscalYearStart(string $date): string
+    {
+        $fiscalYear = $this->fiscalYearForRange(null, $date);
+
+        return $fiscalYear
+            ? Carbon::parse($fiscalYear['start_date'])->toDateString()
+            : Carbon::parse($date)->startOfYear()->toDateString();
+    }
+
     public function activeFiscalYearMeta(): ?array
     {
         if (! $this->fiscalYearService) {

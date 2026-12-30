@@ -2,6 +2,7 @@
 
 namespace App\Modules\Reports\Services;
 
+use App\Shared\Reports\ClosingEntries;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 
@@ -9,8 +10,8 @@ use Illuminate\Support\Facades\DB;
  * Perubahan Ekuitas Pemilik (Fase 9 T9.2).
  *
  * Per akun ekuitas: saldo awal (sebelum start_date) + pergerakan periode (setoran/penarikan)
- * = saldo akhir (s/d end_date). Ditambah baris sintetis "Laba/Rugi Periode Berjalan" yang
- * nilainya = net income periode (revenue − expense), konsisten dengan baris ekuitas di Neraca.
+ * = saldo akhir (s/d end_date). Ditambah baris sintetis laba/rugi yang belum dipindahkan ke akun
+ * Laba Ditahan, sehingga totalnya selalu sama dengan total ekuitas di Neraca.
  */
 class EquityChangesService
 {
@@ -70,21 +71,22 @@ class EquityChangesService
             $closingTotal += $closingBalance;
         }
 
-        // Baris sintetis: laba/rugi periode berjalan (net income).
-        $re = $this->retainedEarnings->getReport($filters);
-        $netIncome = (float) $re['net_income'];
+        // Setelah tahun ditutup, jurnal penutup memindahkan saldo baris ini ke akun Laba Ditahan.
+        $openingProfit = $this->retainedEarnings->unclosedProfit($filters, before: $start);
+        $closingProfit = $this->retainedEarnings->unclosedProfit($filters, upTo: $end);
 
         $rows[] = [
             'account_id' => null,
             'account_code' => null,
-            'account_name' => 'Laba / Rugi Periode Berjalan',
-            'opening_balance' => 0.0,
-            'movement' => round($netIncome, 2),
-            'closing_balance' => round($netIncome, 2),
+            'account_name' => 'Laba / Rugi Berjalan (belum masuk Laba Ditahan)',
+            'opening_balance' => round($openingProfit, 2),
+            'movement' => round($closingProfit - $openingProfit, 2),
+            'closing_balance' => round($closingProfit, 2),
             'is_current_earnings' => true,
         ];
-        $movementTotal += $netIncome;
-        $closingTotal += $netIncome;
+        $openingTotal += $openingProfit;
+        $movementTotal += $closingProfit - $openingProfit;
+        $closingTotal += $closingProfit;
 
         return [
             'valid' => true,
@@ -127,6 +129,7 @@ class EquityChangesService
             ->join('chart_of_accounts as coa', 'coa.id', '=', 'jel.account_id')
             ->where('coa.account_type', '=', 'equity')
             ->whereDate('je.journal_date', $inclusive ? '<=' : '<', $boundary)
+            ->when($inclusive, fn (Builder $q) => ClosingEntries::onlyBefore($q, $boundary))
             ->select(['jel.account_id', 'jel.debit', 'jel.credit'])
             ->get();
 

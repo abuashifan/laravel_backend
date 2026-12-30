@@ -2,6 +2,7 @@
 
 namespace App\Modules\Reports\Services;
 
+use App\Shared\Reports\ClosingEntries;
 use App\Shared\Reports\Data\ReportDateRange;
 use App\Shared\Reports\Data\ReportDimensionFilter;
 use Illuminate\Database\Query\Builder;
@@ -11,12 +12,15 @@ class ReportQueryService
 {
     public function __construct(private readonly ?ReportVisibilityService $visibilityService = null) {}
 
+    /** Untuk laporan kegiatan (anggaran, omzet pajak): jurnal penutup tahun tidak ikut. */
     public function reportableJournalLinesQuery(): Builder
     {
         $query = DB::connection('tenant')->table('journal_entry_lines as jel')
             ->join('journal_entries as je', 'je.id', '=', 'jel.journal_entry_id')
             ->where('je.status', '=', 'posted')
             ->where('je.is_obsolete', '=', 0);
+
+        ClosingEntries::exclude($query);
 
         if ($this->visibilityService) {
             $query->whereIn('je.status', (array) config('report_visibility.reportable_journal_statuses', ['posted']));
