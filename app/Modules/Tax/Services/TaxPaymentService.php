@@ -30,6 +30,13 @@ class TaxPaymentService
             ->orderBy('payment_date')->orderBy('id')->get();
     }
 
+    /** @return list<array<string,mixed>> setoran semua jenis pajak untuk masa pajak dalam satu tahun */
+    public function year(int $year): array
+    {
+        return TaxPayment::query()->with('cashBankAccount')->where('status', 'posted')->where('period', 'like', $year.'-%')->orderByDesc('payment_date')->orderByDesc('id')->get()
+            ->map(fn (TaxPayment $payment): array => ['tax_type' => $payment->tax_type, 'period' => $payment->period, ...$this->payload($payment)])->all();
+    }
+
     /** @return array<string,mixed> */
     public function payload(TaxPayment $payment): array
     {

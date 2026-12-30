@@ -146,6 +146,7 @@ return [
         'label' => 'Pajak',
         'features' => [
             'tax.profile' => ['Profil & tarif pajak', ['view', 'edit']],
+            'tax.calendar' => ['Kalender pajak (tandai sudah lapor = Edit)', ['view', 'edit']],
             'tax.umkm' => ['PPh final UMKM (posting & setor = Approve)', ['view', 'edit', 'approve']],
             'tax.withholding' => ['Bukti potong PPh (setor = Approve)', ['view', 'edit', 'approve']],
         ],
