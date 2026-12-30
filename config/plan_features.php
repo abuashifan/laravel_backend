@@ -145,6 +145,8 @@ return [
 
         'tax_income' => [
             'tax.profile.edit',
+            'tax.umkm.edit',
+            'tax.umkm.approve',
         ],
 
     ],

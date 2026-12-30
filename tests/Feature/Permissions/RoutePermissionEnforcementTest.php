@@ -66,7 +66,7 @@ class RoutePermissionEnforcementTest extends JournalTestCase
             if (! is_string($pattern)) {
                 return '999999';
             }
-            foreach (['999999', 'sales_invoice', 'x', '00000000-0000-4000-8000-000000000000'] as $candidate) {
+            foreach (['999999', 'sales_invoice', 'x', '00000000-0000-4000-8000-000000000000', '2026', '2026-01'] as $candidate) {
                 if (preg_match('#^(?:'.$pattern.')$#', $candidate) === 1) {
                     return $candidate;
                 }
