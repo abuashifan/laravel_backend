@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sales\Services;
 
+use App\Shared\Tax\TaxIncludedPrice;
 use InvalidArgumentException;
 
 class SalesCalculationService
@@ -44,24 +45,39 @@ class SalesCalculationService
             ['amount_precision' => $precision],
             $line
         )), $lines);
+        $isMargin = fn (array $line): bool => isset($line['tax_reference_price']);
+        $taxIncluded = TaxIncludedPrice::applies($header);
+        if ($taxIncluded) {
+            $calculatedLines = array_map(fn (array $line): array => $isMargin($line) ? $line : TaxIncludedPrice::line($line, $precision), $calculatedLines);
+        }
+        $percentLines = array_filter($calculatedLines, fn (array $line): bool => ! $isMargin($line));
+        $percentTax = $this->sum($percentLines, 'tax_amount', $precision);
 
         $subtotalBeforeDiscount = $this->sum($calculatedLines, 'gross_amount', $precision);
         $lineDiscountTotal = $this->sum($calculatedLines, 'discount_amount', $precision);
         $subtotalAfterLineDiscount = $this->round($subtotalBeforeDiscount - $lineDiscountTotal, $precision);
         // Baris yang PPN-nya sudah termasuk di harga dihitung terakhir, karena diskon dokumen ikut mengurangi selisihnya.
+        // Diskon dokumen memotong harga yang diketik; bila harganya sudah termasuk PPN, diskonnya juga.
+        $discountBase = $taxIncluded ? $this->round($subtotalAfterLineDiscount + $percentTax, $precision) : $subtotalAfterLineDiscount;
         $headerDiscountAmount = $this->calculateDiscountAmount(
             $header['header_discount_type'] ?? null,
             $header['header_discount_value'] ?? null,
-            $subtotalAfterLineDiscount,
+            $discountBase,
             $precision
         );
-        $subtotalAfterDiscount = $this->round($subtotalAfterLineDiscount - $headerDiscountAmount, $precision);
-        $isMargin = fn (array $line): bool => isset($line['tax_reference_price']);
-        $discountFactor = $subtotalAfterLineDiscount > 0 ? $subtotalAfterDiscount / $subtotalAfterLineDiscount : 0.0;
-        $percentLines = array_filter($calculatedLines, fn (array $line): bool => ! $isMargin($line));
-        $taxTotal = $this->round($this->sum($percentLines, 'tax_amount', $precision) * $discountFactor, $precision);
-        $grandTotal = $this->round($subtotalAfterDiscount + $taxTotal, $precision);
+        $discountFactor = $discountBase > 0 ? $this->round($discountBase - $headerDiscountAmount, $precision) / $discountBase : 0.0;
+        $taxTotal = $this->round($percentTax * $discountFactor, $precision);
+        if ($taxIncluded) {
+            $grandTotal = $this->round($discountBase - $headerDiscountAmount, $precision);
+            $subtotalAfterDiscount = $this->round($grandTotal - $taxTotal, $precision);
+            $headerDiscountAmount = $this->round($subtotalAfterLineDiscount - $subtotalAfterDiscount, $precision);
+        } else {
+            $subtotalAfterDiscount = $this->round($subtotalAfterLineDiscount - $headerDiscountAmount, $precision);
+            $grandTotal = $this->round($subtotalAfterDiscount + $taxTotal, $precision);
+        }
         $taxBaseTotal = null;
+        // Barang tanpa PPN di dalam faktur kena PPN bukan dasar pengenaan pajak.
+        $taxedLines = array_filter($percentLines, fn (array $line): bool => (float) ($line['tax_rate'] ?? 0) > 0);
         if (count($percentLines) < count($calculatedLines)) {
             $calculatedLines = array_map(fn (array $line): array => $isMargin($line)
                 ? $this->withMarginTax($line, $discountFactor, $precision)
@@ -72,19 +88,16 @@ class SalesCalculationService
             $subtotalAfterDiscount = $this->round($subtotalAfterDiscount - $marginTax, $precision);
             $subtotalBeforeDiscount = $this->round($subtotalBeforeDiscount - $marginTax, $precision);
             $taxBaseTotal = $this->round(
-                $this->sum($percentLines, 'subtotal_after_discount', $precision) * $discountFactor + $this->sum($marginLines, 'tax_base_amount', $precision),
+                $this->sum($taxedLines, 'subtotal_after_discount', $precision) * $discountFactor + $this->sum($marginLines, 'tax_base_amount', $precision),
                 $precision
             );
-        } elseif ($taxTotal > 0) {
-            // Barang tanpa PPN di dalam faktur kena PPN bukan dasar pengenaan pajak.
-            $taxedLines = array_filter($calculatedLines, fn (array $line): bool => (float) ($line['tax_rate'] ?? 0) > 0);
-            if (count($taxedLines) < count($calculatedLines)) {
-                $taxBaseTotal = $this->round($this->sum($taxedLines, 'subtotal_after_discount', $precision) * $discountFactor, $precision);
-            }
+        } elseif ($taxTotal > 0 && count($taxedLines) < count($calculatedLines)) {
+            $taxBaseTotal = $this->round($this->sum($taxedLines, 'subtotal_after_discount', $precision) * $discountFactor, $precision);
         }
 
         return [
             'lines' => $calculatedLines,
+            'tax_included' => $taxIncluded,
             'subtotal_before_discount' => $subtotalBeforeDiscount,
             'line_discount_total' => $lineDiscountTotal,
             'header_discount_type' => $header['header_discount_type'] ?? null,

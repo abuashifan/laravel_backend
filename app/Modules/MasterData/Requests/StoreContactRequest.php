@@ -28,6 +28,8 @@ class StoreContactRequest extends FormRequest
             'tax_id_type' => ['nullable', 'in:npwp,nik'],
             // Menentukan tarif PPh 4(2) jasa konstruksi; kosong = bukan jasa konstruksi.
             'construction_certificate' => ['nullable', 'in:none,small,medium_large'],
+            // Isian awal dokumen baru; dokumennya sendiri yang menentukan.
+            'price_includes_tax' => ['sometimes', 'boolean'],
             'notes' => ['nullable', 'string'],
             'is_active' => ['nullable', 'boolean'],
         ];

@@ -392,13 +392,15 @@ class VendorBillService
             // Penerimaan tanpa Pesanan Pembelian tidak punya harga: baris ditagih dengan harga 0 dan
             // tagihan tetap draft (tidak auto-post) supaya harganya bisa diisi dulu.
             $hasUnpricedLine = collect($lines)->contains(fn (array $line): bool => empty($line['purchase_order_line_id']));
+            $order = $goodsReceipt->purchase_order_id ? PurchaseOrder::query()->find($goodsReceipt->purchase_order_id) : null;
 
             return $this->create(array_merge([
                 'bill_date' => now()->toDateString(),
                 'vendor_id' => $goodsReceipt->vendor_id,
                 'purchase_order_id' => $goodsReceipt->purchase_order_id,
                 'goods_receipt_id' => $goodsReceipt->id,
-                'is_taxable' => PurchaseOrder::query()->whereKey($goodsReceipt->purchase_order_id)->where('is_taxable', true)->exists(),
+                'is_taxable' => (bool) $order?->is_taxable,
+                'tax_included' => (bool) $order?->tax_included,
                 'source_type' => 'goods_receipt',
                 'source_id' => $goodsReceipt->id,
                 'source_number' => $goodsReceipt->receipt_number,
