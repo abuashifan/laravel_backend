@@ -8,6 +8,7 @@ namespace App\Modules\Reports\Services\Tax;
  * Simetris dengan {@see EfakturSalesExportService} tetapi dari vendor_bills.
  * Karena nomor Faktur Pajak vendor tersimpan (`vendor_invoice_number`), kolom
  * NOMOR_FAKTUR_PAJAK diisi darinya. REFERENSI memakai nomor tagihan internal.
+ * Retur tidak ikut diekspor: nota retur dibuat di Coretax. Tagihan yang diretur tetap diekspor utuh.
  */
 class EfakturPurchaseExportService
 {

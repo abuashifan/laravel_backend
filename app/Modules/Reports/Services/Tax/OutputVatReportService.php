@@ -2,6 +2,7 @@
 
 namespace App\Modules\Reports\Services\Tax;
 
+use App\Modules\Reports\Services\Tax\Concerns\SumsVatRows;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -17,6 +18,8 @@ use Illuminate\Support\Facades\DB;
  */
 class OutputVatReportService
 {
+    use SumsVatRows;
+
     /** Status faktur yang dianggap final/terposting (punya jurnal). */
     public const POSTED_STATUSES = ['posted', 'partially_paid', 'paid', 'returned'];
 
@@ -114,14 +117,5 @@ class OutputVatReportService
             ->select(['sr.id', 'sr.return_number', 'sr.return_date', 'sr.journal_entry_id', 'sr.tax_total as ppn', 'sr.grand_total as total', 'si.invoice_number', 'c.name as customer_name'])
             ->selectRaw("ROUND(SUM({$dpp}), 2) as dpp")
             ->get();
-    }
-
-    /**
-     * @param  Collection<int,array<string,mixed>>  $rows
-     * @return array{dpp:float,ppn:float,total:float}
-     */
-    private function sums(Collection $rows): array
-    {
-        return array_map(fn (string $key): float => round((float) $rows->sum($key), 2) + 0.0, ['dpp' => 'dpp', 'ppn' => 'ppn', 'total' => 'total']);
     }
 }
