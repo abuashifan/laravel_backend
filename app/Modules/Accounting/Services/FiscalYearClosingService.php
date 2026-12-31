@@ -252,11 +252,24 @@ class FiscalYearClosingService
             }
         }
 
+        if ($this->corporateTaxPending((int) $fy->year)) {
+            $warnings['corporate_tax'][] = "PPh Badan tahun {$fy->year} belum diposting. Jurnalnya bertanggal 31 Desember, jadi posting dulu di menu Pajak supaya Laba Ditahan sudah dikurangi pajak.";
+        }
+
         return [
             'valid' => empty($errors),
             'errors' => $errors,
             'warnings' => $warnings,
         ];
+    }
+
+    /** Hanya untuk badan usaha bertarif umum. Dibaca langsung dari tabel pajak, supaya modul ini tidak bergantung ke add-on. */
+    private function corporateTaxPending(int $year): bool
+    {
+        $tenant = DB::connection('tenant');
+
+        return $tenant->table('tax_profiles')->where('income_tax_scheme', 'general')->whereNotNull('entity_type')->where('entity_type', '!=', 'individual')->exists()
+            && ! $tenant->table('tax_corporate_years')->where('year', $year)->where('status', 'posted')->exists();
     }
 
     public function executeClosing(int $fiscalYearId, array $options = []): array

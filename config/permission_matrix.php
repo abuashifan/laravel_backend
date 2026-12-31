@@ -149,6 +149,7 @@ return [
             'tax.calendar' => ['Kalender pajak (tandai sudah lapor = Edit)', ['view', 'edit']],
             'tax.umkm' => ['PPh final UMKM (posting & setor = Approve)', ['view', 'edit', 'approve']],
             'tax.withholding' => ['Bukti potong PPh (setor = Approve)', ['view', 'edit', 'approve']],
+            'tax.corporate' => ['PPh Badan dan PPh 25 (posting & setor = Approve)', ['view', 'edit', 'approve']],
         ],
         'special' => [],
     ],
