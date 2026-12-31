@@ -16,6 +16,10 @@ class TaxPayment extends Model
 
     public const PPH_4_2 = 'pph_4_2';
 
+    public const PPH_25 = 'pph_25';
+
+    public const PPH_29 = 'pph_29';
+
     protected $connection = 'tenant';
 
     protected $table = 'tax_payments';

@@ -1,5 +1,6 @@
 <?php
 
+use App\Modules\Tax\Controllers\CorporateTaxController;
 use App\Modules\Tax\Controllers\TaxCalendarController;
 use App\Modules\Tax\Controllers\TaxProfileController;
 use App\Modules\Tax\Controllers\UmkmTaxController;
@@ -53,6 +54,30 @@ Route::prefix('tax')->middleware(['auth:sanctum', 'company.access'])->group(func
             Route::post('/{period}/void', [UmkmTaxController::class, 'void'])->name('tax.umkm.void');
             Route::post('/{period}/payments', [UmkmTaxController::class, 'pay'])->name('tax.umkm.pay');
             Route::post('/payments/{payment}/void', [UmkmTaxController::class, 'voidPayment'])->name('tax.umkm.payment_void');
+        });
+    });
+
+    Route::prefix('corporate')->where(['year' => '20\d{2}', 'period' => '20\d{2}-(0[1-9]|1[0-2])', 'entry' => '[0-9]+', 'payment' => '[0-9]+'])->group(function () {
+        Route::middleware('permission:tax.corporate.view')->group(function () {
+            Route::get('/{year}', [CorporateTaxController::class, 'year']);
+            Route::get('/{year}/export', [CorporateTaxController::class, 'export']);
+        });
+        Route::middleware('permission:tax.corporate.edit')->group(function () {
+            Route::put('/{year}', [CorporateTaxController::class, 'saveYear'])->name('tax.corporate.year');
+            Route::put('/{year}/accounts', [CorporateTaxController::class, 'saveAccounts'])->name('tax.corporate.accounts');
+            Route::put('/{year}/assets', [CorporateTaxController::class, 'saveAssets'])->name('tax.corporate.assets');
+            Route::put('/{year}/losses', [CorporateTaxController::class, 'saveLosses'])->name('tax.corporate.losses');
+            Route::post('/{year}/entries', [CorporateTaxController::class, 'saveEntry'])->name('tax.corporate.entry');
+            Route::put('/{year}/entries/{entry}', [CorporateTaxController::class, 'saveEntry'])->name('tax.corporate.entry_update');
+            Route::delete('/{year}/entries/{entry}', [CorporateTaxController::class, 'deleteEntry']);
+        });
+        Route::middleware('permission:tax.corporate.approve')->group(function () {
+            Route::post('/{year}/post', [CorporateTaxController::class, 'post']);
+            Route::post('/{year}/recalculate', [CorporateTaxController::class, 'recalculate']);
+            Route::post('/{year}/void', [CorporateTaxController::class, 'void'])->name('tax.corporate.void');
+            Route::post('/{year}/payments', [CorporateTaxController::class, 'pay'])->name('tax.corporate.pay');
+            Route::post('/installments/{period}/payments', [CorporateTaxController::class, 'payInstallment'])->name('tax.corporate.pay_installment');
+            Route::post('/payments/{payment}/void', [CorporateTaxController::class, 'voidPayment'])->name('tax.corporate.payment_void');
         });
     });
 });

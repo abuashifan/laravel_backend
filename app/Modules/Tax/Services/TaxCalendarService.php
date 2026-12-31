@@ -6,6 +6,7 @@ use App\Modules\Reports\Services\Tax\VatMonthlyService;
 use App\Modules\Tax\Models\TaxFiling;
 use App\Modules\Tax\Models\TaxPayment;
 use App\Modules\Tax\Models\TaxProfile;
+use App\Modules\Tax\Services\Corporate\CorporateTaxService;
 use App\Shared\Audit\AuditLogService;
 use App\Shared\Exceptions\ApiException;
 use Illuminate\Support\Carbon;
@@ -24,6 +25,7 @@ class TaxCalendarService
     public function __construct(
         private readonly TaxProfileService $profiles,
         private readonly UmkmTaxService $umkm,
+        private readonly CorporateTaxService $corporate,
         private readonly WithholdingReportService $withholdings,
         private readonly VatMonthlyService $vat,
         private readonly TaxPaymentService $payments,
@@ -90,7 +92,7 @@ class TaxCalendarService
         $from = $this->trackedFrom();
         $today = now()->toDateString();
 
-        return collect([...$this->incomeTax($year), ...$this->withheld($year, $filings), ...$this->valueAddedTax($year, $filings), ...$this->annual($year, $filings)])
+        return collect([...$this->incomeTax($year), ...$this->corporateTax($year), ...$this->withheld($year, $filings), ...$this->valueAddedTax($year, $filings), ...$this->annual($year, $filings)])
             ->map(function (array $item) use ($from, $today): array {
                 // SPT Tahunan 2026 dibandingkan dengan akhir tahunnya.
                 $item['is_tracked'] = substr($this->endOf($item['period']), 0, 7) >= $from;
@@ -113,6 +115,12 @@ class TaxCalendarService
                 'running', 'future' => 'running', 'ready' => 'calculate', 'posted', 'partial' => 'pay', default => 'done',
             },
         ]), $this->umkm->obligations($year));
+    }
+
+    /** Angsuran PPh 25 tiap bulan dan PPh 29 setahun, untuk badan usaha dengan tarif umum. */
+    private function corporateTax(int $year): array
+    {
+        return array_map(fn (array $row): array => $this->item($row['type'], $row['period'], $row['due_date'], array_diff_key($row, array_flip(['type', 'period', 'due_date']))), $this->corporate->obligations($year));
     }
 
     /** PPh 23 dan 4(2) yang kita potong: disetor per jenis, dilaporkan dalam satu SPT Unifikasi. */

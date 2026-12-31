@@ -268,4 +268,49 @@ class ExcelExportService
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         ]);
     }
+
+    /**
+     * Beberapa sheet sekaligus. Angka ditulis sebagai angka, sisanya sebagai teks apa adanya supaya isian pengguna yang
+     * diawali "=" tidak menjadi rumus.
+     *
+     * @param  list<array{title:string,headers?:list<string>,rows:list<list<string|int|float|null>>}>  $sheets
+     */
+    public function downloadSheets(array $sheets, string $filename): StreamedResponse
+    {
+        $spreadsheet = new Spreadsheet;
+        foreach ($sheets as $index => $data) {
+            $sheet = $index === 0 ? $spreadsheet->getActiveSheet() : $spreadsheet->createSheet();
+            $sheet->setTitle($data['title']);
+            $headers = $data['headers'] ?? [];
+            $rows = $headers === [] ? $data['rows'] : [$headers, ...$data['rows']];
+            foreach ($rows as $rowIndex => $row) {
+                foreach ($row as $col => $value) {
+                    if ($value === null) {
+                        continue;
+                    }
+                    $cell = [$col + 1, $rowIndex + 1];
+                    if (is_int($value) || is_float($value)) {
+                        $sheet->setCellValueExplicit($cell, $value, DataType::TYPE_NUMERIC);
+                        $sheet->getStyle($cell)->getNumberFormat()->setFormatCode('#,##0.00');
+                    } else {
+                        $sheet->setCellValueExplicit($cell, (string) $value, DataType::TYPE_STRING);
+                    }
+                }
+            }
+            if ($headers !== []) {
+                $sheet->getStyle([1, 1, count($headers), 1])->getFont()->setBold(true);
+                $sheet->freezePane('A2');
+            }
+            for ($col = 1; $col <= max(1, count($rows[0] ?? [])); $col++) {
+                $sheet->getColumnDimensionByColumn($col)->setAutoSize(true);
+            }
+        }
+        $spreadsheet->setActiveSheetIndex(0);
+
+        return response()->streamDownload(function () use ($spreadsheet): void {
+            (new Xlsx($spreadsheet))->save('php://output');
+        }, $filename.'.xlsx', [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        ]);
+    }
 }
