@@ -150,6 +150,8 @@ return [
             'tax.umkm.approve',
             'tax.withholding.edit',
             'tax.withholding.approve',
+            'tax.payroll.edit',
+            'tax.payroll.approve',
             'tax.corporate.edit',
             'tax.corporate.approve',
         ],

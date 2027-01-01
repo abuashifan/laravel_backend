@@ -178,7 +178,9 @@ class AccountMappingKeywordDefaultsTest extends MasterDataTestCase
         'closing.retained_earnings' => '3101',
         'closing.current_year_earnings' => '3106',
         'tax.corporate_tax_expense' => '9000.01',
+        'tax.payroll_expense' => '6100.01',
         // Opsional, memang tidak ada akunnya di COA Rizkitama.
+        'tax.payroll_deductions_payable' => null,
         'tax.pph21_payable' => null,
         'tax.pph23_payable' => null,
         'tax.pph42_payable' => null,

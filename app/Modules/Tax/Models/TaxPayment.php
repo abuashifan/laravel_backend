@@ -12,6 +12,8 @@ class TaxPayment extends Model
 {
     public const PPH_FINAL_UMKM = 'pph_final_umkm';
 
+    public const PPH_21 = 'pph_21';
+
     public const PPH_23 = 'pph_23';
 
     public const PPH_4_2 = 'pph_4_2';

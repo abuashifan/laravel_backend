@@ -13,14 +13,23 @@ use App\Shared\Permission\PermissionCatalogService;
 use App\Shared\Subscription\PlanPermissionResolver;
 use Database\Seeders\PlanSeeder;
 use Illuminate\Foundation\Testing\TestCase as BaseTestCase;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schema;
 
 abstract class TestCase extends BaseTestCase
 {
+    private const TODAY = '2026-12-31 08:00:00 UTC';
+
     protected function setUp(): void
     {
         parent::setUp();
+
+        // Ratusan fixture memakai tanggal 2026, jadi tahun buku aktifnya harus 2026 kapan pun tes dijalankan.
+        // Jamnya tetap berjalan, hanya dimulai dari tanggal ini. Tes yang perlu tanggal lain memakai `travelTo()`.
+        // Memakai DateTime bawaan PHP, karena membuat Carbon di dalam jam Carbon memanggil jam itu lagi tanpa henti.
+        $offset = strtotime(self::TODAY) - time();
+        Carbon::setTestNow(fn (): \DateTimeImmutable => (new \DateTimeImmutable("{$offset} seconds"))->setTimezone(new \DateTimeZone((string) config('app.timezone'))));
 
         // Existing fixtures name role templates; translate them into direct
         // permissions only in tests. Explicit direct-access fixtures opt out.

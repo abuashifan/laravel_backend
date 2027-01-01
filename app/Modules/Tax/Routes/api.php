@@ -1,6 +1,7 @@
 <?php
 
 use App\Modules\Tax\Controllers\CorporateTaxController;
+use App\Modules\Tax\Controllers\PayrollTaxController;
 use App\Modules\Tax\Controllers\TaxCalendarController;
 use App\Modules\Tax\Controllers\TaxProfileController;
 use App\Modules\Tax\Controllers\UmkmTaxController;
@@ -17,7 +18,7 @@ Route::prefix('tax')->middleware(['auth:sanctum', 'company.access'])->group(func
     Route::put('/profile', [TaxProfileController::class, 'update'])->middleware('permission:tax.profile.edit');
     Route::get('/rules', [TaxProfileController::class, 'rules'])->middleware('permission:tax.profile.view');
 
-    Route::prefix('calendar')->where(['year' => '20\d{2}', 'kind' => 'spt_unifikasi|ppn|spt_tahunan', 'period' => '20\d{2}(-(0[1-9]|1[0-2]))?'])->group(function () {
+    Route::prefix('calendar')->where(['year' => '20\d{2}', 'kind' => 'spt_unifikasi|spt_21|ppn|spt_tahunan', 'period' => '20\d{2}(-(0[1-9]|1[0-2]))?'])->group(function () {
         Route::get('/reminders', [TaxCalendarController::class, 'reminders'])->middleware('permission:tax.calendar.view');
         Route::get('/{year}', [TaxCalendarController::class, 'year'])->middleware('permission:tax.calendar.view');
         Route::put('/filings/{kind}/{period}', [TaxCalendarController::class, 'saveFiling'])->middleware('permission:tax.calendar.edit');
@@ -78,6 +79,31 @@ Route::prefix('tax')->middleware(['auth:sanctum', 'company.access'])->group(func
             Route::post('/{year}/payments', [CorporateTaxController::class, 'pay'])->name('tax.corporate.pay');
             Route::post('/installments/{period}/payments', [CorporateTaxController::class, 'payInstallment'])->name('tax.corporate.pay_installment');
             Route::post('/payments/{payment}/void', [CorporateTaxController::class, 'voidPayment'])->name('tax.corporate.payment_void');
+        });
+    });
+
+    // Berisi gaji orang, jadi izinnya sendiri dan tidak ikut `tax.calendar` atau izin pajak lain.
+    Route::prefix('payroll')->where(['year' => '20\d{2}', 'period' => '20\d{2}-(0[1-9]|1[0-2])', 'employee' => '[0-9]+', 'payment' => '[0-9]+'])->group(function () {
+        Route::middleware('permission:tax.payroll.view')->group(function () {
+            Route::get('/{year}', [PayrollTaxController::class, 'year']);
+            Route::get('/{year}/export', [PayrollTaxController::class, 'export']);
+            Route::get('/{period}', [PayrollTaxController::class, 'month']);
+            Route::get('/{period}/template', [PayrollTaxController::class, 'template']);
+        });
+        Route::middleware('permission:tax.payroll.edit')->group(function () {
+            Route::post('/{year}/employees', [PayrollTaxController::class, 'saveEmployee'])->name('tax.payroll.employee');
+            Route::put('/{year}/employees/{employee}', [PayrollTaxController::class, 'saveEmployee'])->name('tax.payroll.employee_update');
+            Route::delete('/{year}/employees/{employee}', [PayrollTaxController::class, 'deleteEmployee']);
+            Route::post('/{period}/copy', [PayrollTaxController::class, 'copy']);
+            Route::post('/{period}/import', [PayrollTaxController::class, 'import'])->name('tax.payroll.import');
+            Route::put('/{period}/lines/{employee}', [PayrollTaxController::class, 'saveLine'])->name('tax.payroll.line');
+            Route::delete('/{period}/lines/{employee}', [PayrollTaxController::class, 'deleteLine']);
+        });
+        Route::middleware('permission:tax.payroll.approve')->group(function () {
+            Route::post('/{period}/post', [PayrollTaxController::class, 'post'])->name('tax.payroll.post');
+            Route::post('/{period}/void', [PayrollTaxController::class, 'void'])->name('tax.payroll.void');
+            Route::post('/{period}/payments', [PayrollTaxController::class, 'pay'])->name('tax.payroll.pay');
+            Route::post('/payments/{payment}/void', [PayrollTaxController::class, 'voidPayment'])->name('tax.payroll.payment_void');
         });
     });
 });
