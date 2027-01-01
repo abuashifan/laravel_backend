@@ -7,8 +7,10 @@ use App\Modules\Tax\Models\TaxFiling;
 use App\Modules\Tax\Models\TaxPayment;
 use App\Modules\Tax\Models\TaxProfile;
 use App\Modules\Tax\Services\Corporate\CorporateTaxService;
+use App\Modules\Tax\Services\Payroll\PayrollService;
 use App\Shared\Audit\AuditLogService;
 use App\Shared\Exceptions\ApiException;
+use App\Shared\Permission\PermissionService;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -27,6 +29,8 @@ class TaxCalendarService
         private readonly UmkmTaxService $umkm,
         private readonly CorporateTaxService $corporate,
         private readonly WithholdingReportService $withholdings,
+        private readonly PayrollService $payroll,
+        private readonly PermissionService $permissions,
         private readonly VatMonthlyService $vat,
         private readonly TaxPaymentService $payments,
         private readonly TaxRuleCatalog $catalog,
@@ -39,7 +43,8 @@ class TaxCalendarService
         return [
             'year' => $year,
             'items' => $this->items($year),
-            'payments' => $this->payments->year($year),
+            'payments' => array_values(array_filter($this->payments->year($year), fn (array $payment): bool => $payment['tax_type'] !== TaxPayment::PPH_21 || $this->canSeePayroll())),
+            'payroll_hidden' => ! $this->canSeePayroll(),
             'tracked_from' => $this->trackedFrom(),
             'holiday_years' => $this->catalog->holidayYears(),
             'profile_complete' => $this->profiles->profile()->entity_type !== null && $this->profiles->profile()->income_tax_scheme !== null,
@@ -79,6 +84,9 @@ class TaxCalendarService
 
     public function removeFiling(string $kind, string $period): int
     {
+        if ($kind === TaxFiling::PAYROLL && ! $this->canSeePayroll()) {
+            throw ApiException::make('PERMISSION_DENIED', 'Izin melihat gaji dan PPh 21 diperlukan.', 403);
+        }
         TaxFiling::query()->where('kind', $kind)->where('period', $period)->firstOrFail()->delete();
         $this->log('unfiled', "Tanda sudah dilaporkan untuk SPT {$kind} {$period} dihapus.", $kind, $period, []);
 
@@ -92,7 +100,7 @@ class TaxCalendarService
         $from = $this->trackedFrom();
         $today = now()->toDateString();
 
-        return collect([...$this->incomeTax($year), ...$this->corporateTax($year), ...$this->withheld($year, $filings), ...$this->valueAddedTax($year, $filings), ...$this->annual($year, $filings)])
+        return collect([...$this->incomeTax($year), ...$this->corporateTax($year), ...$this->withheld($year, $filings), ...$this->payrollTax($year, $filings), ...$this->valueAddedTax($year, $filings), ...$this->annual($year, $filings)])
             ->map(function (array $item) use ($from, $today): array {
                 // SPT Tahunan 2026 dibandingkan dengan akhir tahunnya.
                 $item['is_tracked'] = substr($this->endOf($item['period']), 0, 7) >= $from;
@@ -141,6 +149,35 @@ class TaxCalendarService
         }
 
         return $items;
+    }
+
+    /** PPh 21 karyawan. Jumlahnya bisa menunjukkan gaji orang, jadi hanya untuk yang boleh melihat gaji. */
+    private function payrollTax(int $year, $filings): array
+    {
+        if (! $this->canSeePayroll()) {
+            return [];
+        }
+        $items = [];
+        $months = collect($this->payroll->obligations($year))->keyBy('period');
+        foreach ($months as $period => $month) {
+            $items[] = $this->item(TaxPayment::PPH_21, $period, $month['due_date'], [
+                'amount' => $month['people'] > 0 ? $month['due'] : null, 'paid' => $month['paid'], 'remaining' => $month['remaining'], 'difference' => $month['difference'],
+                'status' => match ($month['status']) {
+                    'empty', 'draft' => $period >= now()->format('Y-m') ? 'running' : 'calculate', 'posted', 'partial' => 'pay', default => 'done',
+                },
+            ]);
+        }
+        // SPT Masa wajib bila ada gaji yang dibayar, walaupun pajaknya nol (PMK 168/2023 Pasal 20).
+        foreach ($months->where('people', '>', 0)->keys()->merge($filings->where('kind', TaxFiling::PAYROLL)->pluck('period'))->unique() as $period) {
+            $items[] = $this->filingItem(TaxFiling::PAYROLL, $period, $this->monthlyDue($period, 'spt_21.due_day'), $months->get($period)['tax'] ?? 0.0, $filings);
+        }
+
+        return $items;
+    }
+
+    private function canSeePayroll(): bool
+    {
+        return $this->permissions->can('tax.payroll.view');
     }
 
     /** PPN wajib dilaporkan tiap bulan selama PKP, juga saat tidak ada transaksi (PMK 81/2024 Pasal 171 ayat 17). */

@@ -129,6 +129,10 @@ class AccountMappingKey
 
     public const TAX_CORPORATE_TAX_EXPENSE = 'tax.corporate_tax_expense';
 
+    public const TAX_PAYROLL_EXPENSE = 'tax.payroll_expense';
+
+    public const TAX_PAYROLL_DEDUCTIONS_PAYABLE = 'tax.payroll_deductions_payable';
+
     public static function all(): array
     {
         return array_keys((array) config('account_mappings.required_mappings', []));

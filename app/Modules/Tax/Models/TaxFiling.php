@@ -9,11 +9,13 @@ class TaxFiling extends Model
 {
     public const UNIFIED = 'spt_unifikasi';
 
+    public const PAYROLL = 'spt_21';
+
     public const VAT = 'ppn';
 
     public const ANNUAL = 'spt_tahunan';
 
-    public const KINDS = [self::UNIFIED, self::VAT, self::ANNUAL];
+    public const KINDS = [self::UNIFIED, self::PAYROLL, self::VAT, self::ANNUAL];
 
     protected $connection = 'tenant';
 
