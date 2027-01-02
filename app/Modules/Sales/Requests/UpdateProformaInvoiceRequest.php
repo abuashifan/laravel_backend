@@ -10,6 +10,7 @@ class UpdateProformaInvoiceRequest extends StoreProformaInvoiceRequest
         $rules['customer_id'] = ['sometimes', 'exists:tenant.contacts,id'];
         $rules['proforma_date'] = ['sometimes', 'date'];
         $rules['lines'] = ['sometimes', 'array', 'min:1'];
+        $rules['lines.*.id'] = ['nullable', 'integer'];
 
         return $rules;
     }

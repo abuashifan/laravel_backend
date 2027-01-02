@@ -25,6 +25,7 @@ use App\Shared\Audit\AuditLogService;
 use App\Shared\DocumentNumbering\DocumentNumberService;
 use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
+use App\Shared\SourceDocument\SourceLineLinks;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\PaymentTermDueDateService;
@@ -319,7 +320,7 @@ class VendorBillService
                 (int) ($data['vendor_id'] ?? $bill->vendor_id),
                 (int) $bill->id,
             );
-            $lines = $this->normalizePurchaseLines((array) ($data['lines'] ?? $bill->lines()->get()->toArray()), fn (array $line): array => [
+            $lines = $this->normalizePurchaseLines(isset($data['lines']) ? SourceLineLinks::keep((array) $data['lines'], $bill->lines()->get()) : $bill->lines()->get()->toArray(), fn (array $line): array => [
                 'purchase_order_line_id' => $line['purchase_order_line_id'] ?? null,
                 'goods_receipt_line_id' => $line['goods_receipt_line_id'] ?? null,
                 // Kolom khusus vendor_bill_lines (fitur fixed-asset). Hanya ditambahkan di sini,
@@ -830,7 +831,7 @@ class VendorBillService
             }
             $quantity = $requestedLines === [] ? $remaining : (float) ($requested->get((string) $line->id)['quantity'] ?? 0);
             if ($quantity <= 0 || $quantity > $remaining) {
-                throw ApiException::make('BILL_QUANTITY_EXCEEDS_REMAINING', 'Bill quantity exceeds remaining purchase order quantity.', 422);
+                throw ApiException::make('BILL_QUANTITY_EXCEEDS_REMAINING', 'Jumlah di faktur melebihi sisa pesanan pembelian yang belum ditagih.', 422);
             }
 
             return array_merge($line->only(['product_id', 'product_code', 'description', 'unit_id', 'unit_price', 'discount_type', 'discount_value', 'tax_id', 'tax_rate', 'warehouse_id', 'department_id', 'project_id', 'expense_account_id', 'sort_order', 'metadata']), [
@@ -858,7 +859,7 @@ class VendorBillService
             }
             $quantity = $requestedLines === [] ? $remaining : (float) ($requested->get((string) $line->id)['quantity'] ?? 0);
             if ($quantity <= 0 || $quantity > $remaining) {
-                throw ApiException::make('BILL_QUANTITY_EXCEEDS_REMAINING', 'Bill quantity exceeds remaining received quantity.', 422);
+                throw ApiException::make('BILL_QUANTITY_EXCEEDS_REMAINING', 'Jumlah di faktur melebihi sisa penerimaan barang yang belum ditagih.', 422);
             }
             $orderLine = $line->purchase_order_line_id ? PurchaseOrderLine::query()->find($line->purchase_order_line_id) : null;
 
@@ -899,13 +900,13 @@ class VendorBillService
             if ($line->purchase_order_line_id) {
                 $source = PurchaseOrderLine::query()->lockForUpdate()->findOrFail($line->purchase_order_line_id);
                 if ((float) $line->quantity > (float) $source->quantity - (float) $source->billed_quantity) {
-                    throw ApiException::make('BILL_QUANTITY_EXCEEDS_REMAINING', 'Bill quantity exceeds remaining purchase order quantity.', 422);
+                    throw ApiException::make('BILL_QUANTITY_EXCEEDS_REMAINING', 'Jumlah di faktur melebihi sisa pesanan pembelian yang belum ditagih.', 422);
                 }
             }
             if ($line->goods_receipt_line_id) {
                 $source = GoodsReceiptLine::query()->lockForUpdate()->findOrFail($line->goods_receipt_line_id);
                 if ((float) $line->quantity > (float) $source->quantity - (float) $source->billed_quantity) {
-                    throw ApiException::make('BILL_QUANTITY_EXCEEDS_REMAINING', 'Bill quantity exceeds remaining received quantity.', 422);
+                    throw ApiException::make('BILL_QUANTITY_EXCEEDS_REMAINING', 'Jumlah di faktur melebihi sisa penerimaan barang yang belum ditagih.', 422);
                 }
             }
         }

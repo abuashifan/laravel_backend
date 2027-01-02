@@ -17,6 +17,7 @@ use App\Shared\Audit\AuditLogService;
 use App\Shared\DocumentNumbering\DocumentNumberService;
 use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
+use App\Shared\SourceDocument\SourceLineLinks;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
 use App\Shared\TransactionLifecycle\DocumentLock;
@@ -111,7 +112,7 @@ class GoodsReceiptService
     {
 
         return DB::connection('tenant')->transaction(function () use ($goodsReceipt, $data) {
-            $lines = $this->normalizeReceiptLines((array) ($data['lines'] ?? $goodsReceipt->lines()->get()->toArray()), $data['warehouse_id'] ?? $goodsReceipt->warehouse_id);
+            $lines = $this->normalizeReceiptLines(isset($data['lines']) ? SourceLineLinks::keep((array) $data['lines'], $goodsReceipt->lines()->get()) : $goodsReceipt->lines()->get()->toArray(), $data['warehouse_id'] ?? $goodsReceipt->warehouse_id);
             $goodsReceipt->fill(array_merge($this->guardedPurchaseHeader($data), [
                 'updated_by' => auth()->id(),
                 'revision_no' => (int) $goodsReceipt->revision_no + 1,
@@ -451,7 +452,7 @@ class GoodsReceiptService
             $orderLine = PurchaseOrderLine::query()->lockForUpdate()->findOrFail($line->purchase_order_line_id);
             $remaining = (float) $orderLine->quantity - (float) $orderLine->received_quantity;
             if ((float) $line->quantity > $remaining) {
-                throw ApiException::make('GOODS_RECEIPT_QUANTITY_EXCEEDS_REMAINING', 'Received quantity exceeds remaining purchase order quantity.', 422);
+                throw ApiException::make('GOODS_RECEIPT_QUANTITY_EXCEEDS_REMAINING', 'Jumlah yang diterima melebihi sisa pesanan pembelian. Tulis kelebihannya di baris baru.', 422);
             }
         }
     }
