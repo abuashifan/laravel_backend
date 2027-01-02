@@ -104,6 +104,26 @@ class PayrollService
             ->values()->all();
     }
 
+    /**
+     * Pegawai tetap yang gaji setahunnya belum lengkap sampai bulan lalu, dihitung dengan gaji sebelum memakai Finlite.
+     *
+     * @return array{employees:int,incomplete:int}
+     */
+    public function completeness(int $year): array
+    {
+        $employees = $this->ledger->employees();
+        $until = min("{$year}-12", now()->subMonthNoOverflow()->format('Y-m'));
+        $recorded = TaxPayrollLine::query()->whereHas('month', fn ($query) => $query->where('period', 'like', "{$year}-%")->where('period', '<=', $until))
+            ->selectRaw('tax_employee_id, COUNT(*) as total')->groupBy('tax_employee_id')->pluck('total', 'tax_employee_id');
+        $incomplete = $employees->where('kind', TaxEmployee::PERMANENT)->filter(function (TaxEmployee $employee) use ($year, $until, $recorded): bool {
+            $worked = count(array_filter($this->periods($year), fn (string $period): bool => $period <= $until && $employee->worksIn($period)));
+
+            return $worked > (int) ($recorded[$employee->id] ?? 0) + $employee->forYear($year)->outside_months;
+        });
+
+        return ['employees' => $employees->count(), 'incomplete' => $incomplete->count()];
+    }
+
     /** @param  array<string,mixed>  $data */
     public function saveLine(string $period, int $employeeId, array $data): void
     {

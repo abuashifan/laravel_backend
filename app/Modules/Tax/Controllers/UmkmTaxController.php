@@ -36,6 +36,13 @@ class UmkmTaxController extends Controller
         return $this->successResponse(null, 'Revenue account treatment saved successfully');
     }
 
+    public function settle(SaveUmkmRequest $request, int $year): JsonResponse
+    {
+        $this->service->settle($year, $request->validated('months'));
+
+        return $this->year($year);
+    }
+
     public function month(string $period): JsonResponse
     {
         return $this->successResponse($this->service->month($period), 'UMKM income tax retrieved successfully');

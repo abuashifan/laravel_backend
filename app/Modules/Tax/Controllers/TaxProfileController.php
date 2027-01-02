@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Modules\Tax\Requests\UpdateTaxProfileRequest;
 use App\Modules\Tax\Services\TaxProfileService;
 use App\Modules\Tax\Services\TaxRuleCatalog;
+use App\Modules\Tax\Services\TaxSetupService;
 use App\Shared\Api\ApiResponse;
 use App\Shared\Audit\AuditAction;
 use App\Shared\Audit\AuditEvent;
@@ -60,6 +61,12 @@ class TaxProfileController extends Controller
         $date = $request->validate(['date' => ['sometimes', 'date_format:Y-m-d']])['date'] ?? now()->toDateString();
 
         return $this->successResponse($catalog->on($date), 'Tax rules retrieved successfully');
+    }
+
+    /** Panduan Mulai: yang perlu diisi supaya pajak setahun penuh bisa dihitung. */
+    public function setup(TaxSetupService $setup, ?int $year = null): JsonResponse
+    {
+        return $this->successResponse($setup->guide($this->company(), $year), 'Tax setup guide retrieved successfully');
     }
 
     private function company(): Company

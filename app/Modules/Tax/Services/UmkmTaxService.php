@@ -141,6 +141,9 @@ class UmkmTaxService
             if ($record->isPosted()) {
                 throw ApiException::make('TAX_ALREADY_POSTED', 'PPh final bulan ini sudah diposting.', 409);
             }
+            if ($record->isSettled()) {
+                throw ApiException::make('TAX_ALREADY_SETTLED', 'Bulan ini ditandai sudah dibayar di luar menu Pajak. Hapus tandanya dulu bila ingin memposting.', 409);
+            }
             $summary = $this->current($period);
             if ($summary['due'] <= 0) {
                 throw ApiException::make('TAX_NOTHING_DUE', 'Tidak ada PPh final yang perlu disetor untuk bulan ini, jadi tidak ada yang diposting.', 422);
@@ -148,6 +151,49 @@ class UmkmTaxService
             $this->write($record, $summary);
             $this->log('posted', "PPh final UMKM {$period} diposting.", $period, ['due' => $summary['due']]);
         });
+    }
+
+    /**
+     * Tandai bulan yang pajaknya sudah dibayar dan dijurnal sebelum memakai menu ini. Tidak membuat jurnal, jadi tetap
+     * bisa dipakai setelah tahun bukunya ditutup. Jumlah kosong menghapus tandanya.
+     *
+     * @param  list<array{period:string,amount:?float,note:?string}>  $months
+     */
+    public function settle(int $year, array $months): void
+    {
+        $this->assertProfile();
+        $figures = $this->months($year, $this->turnover->monthly($year), $this->settings($year), $this->profiles->profile());
+        DB::connection('tenant')->transaction(function () use ($months, $figures): void {
+            foreach (collect($months)->sortBy('period') as $month) {
+                $this->locked($month['period'], fn (TaxUmkmMonth $record) => $this->settleMonth($record, $month, $figures[$month['period']]));
+            }
+        });
+    }
+
+    /**
+     * @param  array{period:string,amount:?float,note:?string}  $month
+     * @param  array<string,mixed>  $figures
+     */
+    private function settleMonth(TaxUmkmMonth $record, array $month, array $figures): void
+    {
+        $period = $record->period;
+        if ($record->isPosted()) {
+            throw ApiException::make('TAX_ALREADY_POSTED', "PPh final {$period} sudah diposting, jadi setorannya dicatat di halaman bulannya.", 409);
+        }
+        if ($month['amount'] === null) {
+            if ($record->isSettled()) {
+                $this->reopen($record);
+                $this->log('unsettled', "Tanda sudah dibayar PPh final UMKM {$period} dihapus.", $period, []);
+            }
+
+            return;
+        }
+        $this->assertFinished($period);
+        if ($figures['due'] <= 0 && ! $record->isSettled()) {
+            throw ApiException::make('TAX_NOTHING_DUE', "Tidak ada PPh final yang perlu disetor untuk {$period}, jadi tidak perlu ditandai.", 422);
+        }
+        $record->update(['status' => TaxUmkmMonth::SETTLED, 'due_amount' => $month['amount'], 'settled_note' => $month['note']]);
+        $this->log('settled', "PPh final UMKM {$period} ditandai sudah dibayar di luar menu Pajak.", $period, ['amount' => $month['amount'], 'note' => $month['note']]);
     }
 
     /** Ganti hitungan bulan yang sudah diposting dengan angka buku besar terbaru. Setorannya tetap tercatat. */
@@ -231,8 +277,9 @@ class UmkmTaxService
         $result = [];
         foreach ($this->calculator->year($input, $profile->entity_type) as $period => $figures) {
             $record = $records->get($period);
-            $total = round((float) ($paid[$period] ?? 0), 2);
             $posted = $record?->isPosted() ?? false;
+            $settled = $record?->isSettled() ?? false;
+            $total = $settled ? (float) $record->due_amount : round((float) ($paid[$period] ?? 0), 2);
             $due = $posted ? (float) $record->due_amount : null;
             $result[$period] = [
                 'period' => $period,
@@ -243,6 +290,7 @@ class UmkmTaxService
                 'status' => match (true) {
                     $posted && $total >= $due => 'paid',
                     $posted => $total > 0 ? 'partial' : 'posted',
+                    $settled => 'settled',
                     $period > $now => 'future',
                     $period === $now => 'running',
                     $figures['due'] > 0 => 'ready',
@@ -253,6 +301,9 @@ class UmkmTaxService
                 'difference' => $posted ? round($figures['due'] - $due, 2) + 0.0 : 0.0,
                 'paid' => $total,
                 'remaining' => $posted ? max(0.0, round($due - $total, 2)) : 0.0,
+                'settled_note' => $settled ? $record->settled_note : null,
+                // Hitungan Finlite dikurangi yang dibayar di luar menu ini. Positif = kurang bayar.
+                'settled_gap' => $settled ? round($figures['due'] - $total, 2) + 0.0 : 0.0,
                 'overpaid' => $posted ? max(0.0, round($total - $due, 2)) : 0.0,
             ];
         }
@@ -288,7 +339,7 @@ class UmkmTaxService
 
     private function reopen(TaxUmkmMonth $record): void
     {
-        $record->update(['status' => TaxUmkmMonth::OPEN, 'due_amount' => null, 'calculation' => null, 'journal_entry_id' => null, 'posted_by' => null, 'posted_at' => null]);
+        $record->update(['status' => TaxUmkmMonth::OPEN, 'due_amount' => null, 'settled_note' => null, 'calculation' => null, 'journal_entry_id' => null, 'posted_by' => null, 'posted_at' => null]);
     }
 
     private function journal(string $type, int $id, ?string $number, string $date, string $description, int $debit, int $credit, float $amount): int
@@ -332,14 +383,24 @@ class UmkmTaxService
 
     private function assertReady(string $period): void
     {
+        $this->assertProfile();
+        $this->assertFinished($period);
+    }
+
+    private function assertProfile(): void
+    {
         $problem = $this->problem($this->profiles->profile());
         if ($problem !== null) {
             throw ApiException::make('TAX_PROFILE_NOT_READY', $problem === 'general_scheme'
                 ? 'Skema PPh di Profil Pajak adalah tarif umum. Ubah dulu bila memang memakai PPh final UMKM.'
                 : 'Isi bentuk usaha dan skema PPh di Profil Pajak dulu.', 422);
         }
+    }
+
+    private function assertFinished(string $period): void
+    {
         if ($period >= now()->format('Y-m')) {
-            throw ApiException::make('TAX_PERIOD_NOT_FINISHED', 'Bulan ini belum selesai, jadi omzetnya masih bisa bertambah. Posting setelah bulan berganti.', 422);
+            throw ApiException::make('TAX_PERIOD_NOT_FINISHED', 'Bulan ini belum selesai, jadi omzetnya masih bisa bertambah. Lakukan setelah bulan berganti.', 422);
         }
     }
 
