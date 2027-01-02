@@ -4,7 +4,7 @@ namespace App\Modules\CashBank\Services;
 
 use App\Modules\CashBank\Models\BankTransfer;
 use App\Modules\Journal\Models\JournalEntry;
-use App\Modules\Settings\Services\Concerns\AutoPostsOnCreate;
+use App\Modules\Settings\Support\AutoPostsOnCreate;
 use App\Shared\Api\AppliesListQuery;
 use App\Shared\Api\AttachesCreatorNames;
 use App\Shared\Audit\AuditLogService;

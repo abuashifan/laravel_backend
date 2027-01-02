@@ -1,6 +1,6 @@
 <?php
 
-namespace App\Shared\Validation;
+namespace App\Modules\MasterData\Support;
 
 use App\Modules\MasterData\Models\Product;
 use Illuminate\Validation\Validator;

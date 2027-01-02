@@ -2,8 +2,8 @@
 
 namespace App\Modules\Purchase\Requests;
 
+use App\Modules\MasterData\Support\RequiresWarehouseForStockLines;
 use App\Shared\Rules\PostableAccount;
-use App\Shared\Validation\RequiresWarehouseForStockLines;
 use Illuminate\Foundation\Http\FormRequest;
 
 class StoreGoodsReceiptRequest extends FormRequest

@@ -2,7 +2,7 @@
 
 namespace App\Modules\Sales\Requests;
 
-use App\Shared\Validation\RequiresWarehouseForStockLines;
+use App\Modules\MasterData\Support\RequiresWarehouseForStockLines;
 use Illuminate\Foundation\Http\FormRequest;
 
 class StoreDeliveryOrderRequest extends FormRequest

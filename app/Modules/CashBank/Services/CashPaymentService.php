@@ -4,7 +4,7 @@ namespace App\Modules\CashBank\Services;
 
 use App\Modules\CashBank\Models\CashPayment;
 use App\Modules\Journal\Models\JournalEntry;
-use App\Modules\Settings\Services\Concerns\AutoPostsOnCreate;
+use App\Modules\Settings\Support\AutoPostsOnCreate;
 use App\Modules\Tax\Models\TaxWithholding;
 use App\Modules\Tax\Services\WithholdingService;
 use App\Shared\Api\AppliesListQuery;

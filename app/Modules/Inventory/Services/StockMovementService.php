@@ -5,7 +5,7 @@ namespace App\Modules\Inventory\Services;
 use App\Modules\Inventory\Models\StockMovement;
 use App\Modules\Journal\Models\JournalEntry;
 use App\Modules\MasterData\Models\Product;
-use App\Modules\Settings\Services\Concerns\AutoPostsOnCreate;
+use App\Modules\Settings\Support\AutoPostsOnCreate;
 use App\Shared\Api\AppliesListQuery;
 use App\Shared\Audit\AuditLogService;
 use App\Shared\DocumentNumbering\DocumentNumberService;

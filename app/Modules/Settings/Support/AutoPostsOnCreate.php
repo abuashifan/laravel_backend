@@ -1,6 +1,6 @@
 <?php
 
-namespace App\Modules\Settings\Services\Concerns;
+namespace App\Modules\Settings\Support;
 
 use App\Modules\Settings\Services\CompanySettingService;
 
