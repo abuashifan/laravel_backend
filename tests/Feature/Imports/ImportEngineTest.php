@@ -376,8 +376,8 @@ class ImportEngineTest extends TestCase
         $this->assertSame(DataValidation::TYPE_LIST, $categoryValidation->getType());
         $this->assertStringContainsString('Referensi', (string) $categoryValidation->getFormula1());
 
-        // Umur manfaat daftarnya tetap, jadi ditulis langsung di aturannya.
-        $this->assertSame('"4,8,10,16,20"', $data->getCell('G2')->getDataValidation()->getFormula1());
+        // Umur manfaat bebas diketik.
+        $this->assertSame(DataValidation::TYPE_NONE, $data->getCell('G2')->getDataValidation()->getType());
     }
 
     private function setUpTenant(string $role = 'owner'): array

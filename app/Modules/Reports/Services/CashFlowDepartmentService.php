@@ -23,7 +23,7 @@ use Illuminate\Support\Facades\DB;
  */
 class CashFlowDepartmentService extends CashFlowDirectService
 {
-    public const NONE = 'none';
+    public const NONE = CashFlowAllocation::NO_DEPARTMENT;
 
     /**
      * @param  array{start_date:string, end_date:string, department_id?:int|null}  $filters
@@ -128,6 +128,7 @@ class CashFlowDepartmentService extends CashFlowDirectService
         }
 
         $shares = $this->lookThroughShares($cashJes);
+        $purchases = CashFlowAllocation::purchaseRows($cashJes);
 
         foreach ($cashJes as $je) {
             $cashIn = (float) $je->total_debit;
@@ -140,23 +141,30 @@ class CashFlowDepartmentService extends CashFlowDirectService
                 continue;
             }
 
-            $inShares = $this->directionalShares($contras, 'in');
-            $outShares = $this->directionalShares($contras, 'out');
+            $inShares = CashFlowAllocation::directionalShares($contras, 'in');
+            $outShares = CashFlowAllocation::directionalShares($contras, 'out');
+            $purchaseRows = $purchases[(int) $je->je_id] ?? [];
             $docShares = $shares[(int) $je->je_id] ?? [self::NONE => 1.0];
 
             foreach ($contras as $i => $c) {
-                $dept = $c->department_id !== null ? [(string) (int) $c->department_id => 1.0] : $docShares;
+                foreach (CashFlowAllocation::sections($je->source_type, (string) $c->section, $purchaseRows) as $section => $portion) {
+                    $dept = match (true) {
+                        $c->department_id !== null => [(string) (int) $c->department_id => 1.0],
+                        $purchaseRows !== [] => CashFlowAllocation::departments($purchaseRows, $section),
+                        default => $docShares,
+                    };
 
-                $this->add(
-                    $lines,
-                    (string) $c->section,
-                    (int) $c->account_id,
-                    (string) $c->account_name,
-                    (string) $c->account_code,
-                    $dept,
-                    $cashIn * ($inShares[$i] ?? 0.0),
-                    $cashOut * ($outShares[$i] ?? 0.0),
-                );
+                    $this->add(
+                        $lines,
+                        $section,
+                        (int) $c->account_id,
+                        $this->lineName($c, $section),
+                        (string) $c->account_code,
+                        $dept,
+                        $cashIn * ($inShares[$i] ?? 0.0) * $portion,
+                        $cashOut * ($outShares[$i] ?? 0.0) * $portion,
+                    );
+                }
             }
         }
     }
@@ -201,9 +209,7 @@ class CashFlowDepartmentService extends CashFlowDirectService
         $out = [];
         $handlers = [
             'sales_receipt' => fn (array $ids) => $this->receiptShares($ids, 'sales_receipts', 'sales_receipt_lines', 'sales_receipt_id', 'sales_invoice_id', 'sales_invoice_lines'),
-            'vendor_payment' => fn (array $ids) => $this->receiptShares($ids, 'vendor_payments', 'vendor_payment_lines', 'vendor_payment_id', 'vendor_bill_id', 'vendor_bill_lines'),
             'sales_return_refund' => fn (array $ids) => $this->refundShares($ids, 'sales_return_refunds', 'sales_return_id', 'sales_return_lines', 'sales_invoice_id', 'sales_invoice_lines'),
-            'purchase_return_refund' => fn (array $ids) => $this->refundShares($ids, 'purchase_return_refunds', 'purchase_return_id', 'purchase_return_lines', 'vendor_bill_id', 'vendor_bill_lines'),
         ];
 
         foreach ($handlers as $sourceType => $handler) {

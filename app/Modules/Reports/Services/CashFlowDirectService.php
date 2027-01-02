@@ -14,8 +14,8 @@ use Illuminate\Support\Facades\DB;
  * operasi/investasi/pendanaan berdasar `cash_flow_section` akun lawan (contra),
  * lalu dirinci PER AKUN LAWAN (mis. "Kas dari Pendapatan Penjualan",
  * "Kas untuk Beban Gaji"). Berbeda dari metode tidak langsung yang menyesuaikan laba.
- * Basis perhitungan sama dengan CashFlowService::getSectionedCashFlow, hanya dirinci
- * per akun lawan alih-alih agregat per seksi.
+ * Pembagian seksinya memakai CashFlowAllocation, sama dengan CashFlowService,
+ * hanya dirinci per akun lawan alih-alih agregat per seksi.
  */
 class CashFlowDirectService
 {
@@ -85,8 +85,8 @@ class CashFlowDirectService
             ->whereIn('jel.account_id', $cashAccountIds)
             ->whereDate('je.journal_date', '>=', $start)
             ->whereDate('je.journal_date', '<=', $end)
-            ->selectRaw('je.id as je_id, SUM(jel.debit) as total_debit, SUM(jel.credit) as total_credit')
-            ->groupBy('je.id')
+            ->selectRaw('je.id as je_id, je.source_type, je.source_id, SUM(jel.debit) as total_debit, SUM(jel.credit) as total_credit')
+            ->groupBy('je.id', 'je.source_type', 'je.source_id')
             ->get();
 
         if ($cashJes->isEmpty()) {
@@ -110,6 +110,7 @@ class CashFlowDirectService
         }
 
         // Akumulasi kas per (seksi|akun lawan).
+        $purchases = CashFlowAllocation::purchaseRows($cashJes);
         $lines = [];
         foreach ($cashJes as $je) {
             $cashIn = (float) $je->total_debit;
@@ -123,57 +124,32 @@ class CashFlowDirectService
                 continue;
             }
 
-            $inShares = $this->directionalShares($contras, 'in');
-            $outShares = $this->directionalShares($contras, 'out');
+            $inShares = CashFlowAllocation::directionalShares($contras, 'in');
+            $outShares = CashFlowAllocation::directionalShares($contras, 'out');
 
             foreach ($contras as $i => $c) {
-                $this->accumulate(
-                    $lines,
-                    (string) $c->section,
-                    (int) $c->account_id,
-                    (string) $c->account_name,
-                    (string) $c->account_code,
-                    $cashIn * ($inShares[$i] ?? 0.0),
-                    $cashOut * ($outShares[$i] ?? 0.0),
-                );
+                $sections = CashFlowAllocation::sections($je->source_type, (string) $c->section, $purchases[(int) $je->je_id] ?? []);
+                foreach ($sections as $section => $portion) {
+                    $this->accumulate(
+                        $lines,
+                        $section,
+                        (int) $c->account_id,
+                        $this->lineName($c, $section),
+                        (string) $c->account_code,
+                        $cashIn * ($inShares[$i] ?? 0.0) * $portion,
+                        $cashOut * ($outShares[$i] ?? 0.0) * $portion,
+                    );
+                }
             }
         }
 
         return $this->groupIntoSections($lines);
     }
 
-    /**
-     * Porsi kas tiap akun lawan dalam satu jurnal.
-     *
-     * Kas masuk dibagi hanya ke akun lawan yang berada di sisi kredit (sumber kas), kas keluar hanya ke
-     * akun lawan di sisi debit (tujuan kas). Akun lawan di sisi sebaliknya (mis. diskon pelunasan, yang
-     * bukan kas) tidak menyerap kas: nilainya sudah mengurangi akun di sisi yang sama, sehingga
-     * "Piutang Usaha" tampil sebesar uang yang benar-benar diterima, bukan terpotong oleh diskon.
-     * Bila tidak ada akun di sisi itu, porsi dibagi menurut bobot seperti semula.
-     *
-     * @param  list<object>  $contras
-     * @return array<int,float> indeks akun lawan => porsi (total 1)
-     */
-    protected function directionalShares(array $contras, string $direction): array
+    /** Hutang usaha yang dipindah ke investasi diberi keterangan, karena akunnya juga muncul di operasi. */
+    protected function lineName(object $contra, string $section): string
     {
-        $values = [];
-        foreach ($contras as $i => $c) {
-            $net = $direction === 'in'
-                ? (float) $c->credit_sum - (float) $c->debit_sum
-                : (float) $c->debit_sum - (float) $c->credit_sum;
-            $values[$i] = max(0.0, $net);
-        }
-
-        $total = array_sum($values);
-        if ($total > 0) {
-            return array_map(fn (float $v): float => $v / $total, $values);
-        }
-
-        $weights = array_map(fn ($c): float => (float) $c->weight, $contras);
-        $weightTotal = array_sum($weights);
-        $count = count($contras);
-
-        return array_map(fn (float $w): float => $weightTotal > 0 ? $w / $weightTotal : 1.0 / max(1, $count), $weights);
+        return (string) $contra->account_name.($contra->section === 'operating' && $section === 'investing' ? ' (aset tetap)' : '');
     }
 
     /**

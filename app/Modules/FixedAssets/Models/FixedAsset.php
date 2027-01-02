@@ -11,6 +11,9 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class FixedAsset extends Model
 {
+    /** Umur menurut pembukuan, bukan kelompok pajak. */
+    public const MAX_USEFUL_LIFE_YEARS = 50;
+
     use HasFactory;
 
     protected $connection = 'tenant';
