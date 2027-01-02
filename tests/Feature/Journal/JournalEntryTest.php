@@ -95,7 +95,7 @@ class JournalEntryTest extends JournalTestCase
         $res->assertJsonPath('code', 'VALIDATION_ERROR');
     }
 
-    public function test_manual_journal_to_control_account_is_rejected(): void
+    public function test_manual_journal_to_trade_receivable_needs_a_customer(): void
     {
         $ctx = $this->setUpTenant(role: 'owner', accountingSettingOverrides: [
             'transaction_workflow_mode' => 'draft_then_post',
@@ -119,7 +119,24 @@ class JournalEntryTest extends JournalTestCase
             ],
         ], $ctx['headers'])
             ->assertStatus(422)
-            ->assertJsonPath('code', 'VALIDATION_ERROR');
+            ->assertJsonPath('code', 'CONTROL_ACCOUNT_LINE_INVALID');
+    }
+
+    public function test_manual_journal_to_document_account_is_rejected(): void
+    {
+        $ctx = $this->setUpTenant(role: 'owner');
+        AccountMapping::query()->create([
+            'mapping_key' => 'inventory.asset', 'module' => 'inventory', 'account_id' => $ctx['accounts']['debit'], 'is_required' => true, 'is_active' => true,
+        ]);
+
+        $this->postJson('/api/journals', [
+            'journal_date' => now()->toDateString(),
+            'lines' => [
+                ['account_id' => $ctx['accounts']['debit'], 'debit' => 100],
+                ['account_id' => $ctx['accounts']['credit'], 'credit' => 100],
+            ],
+        ], $ctx['headers'])->assertStatus(422)->assertJsonPath('code', 'VALIDATION_ERROR')
+            ->assertJsonPath('message', 'Baris 1: akun persediaan diisi otomatis oleh dokumennya, jadi tidak bisa dipakai di Jurnal Umum.');
     }
 
     public function test_manual_journal_to_parent_account_is_rejected(): void
