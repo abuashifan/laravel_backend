@@ -2,6 +2,7 @@
 
 namespace App\Modules\Journal\Services;
 
+use App\Modules\Accounting\Support\SubsidiaryLines;
 use App\Modules\Journal\Models\JournalEntry;
 use App\Modules\Settings\Services\CompanySettingService;
 use App\Shared\Api\ApiErrorCode;
@@ -58,6 +59,7 @@ class JournalEntryService
         private readonly TransactionPolicyService $policyService,
         private readonly TransactionRevisionService $revisionService,
         private readonly TransactionDateGuard $dateGuard,
+        private readonly SubsidiaryLines $subsidiaryLines,
         private readonly ?AuditLogService $auditLogService = null,
     ) {}
 
@@ -171,7 +173,7 @@ class JournalEntryService
 
     public function find(int|string $id): JournalEntry
     {
-        $journal = JournalEntry::query()->with('lines.account')->findOrFail($id);
+        $journal = JournalEntry::query()->with('lines.account', 'lines.contact:id,name', 'lines.vendorBill:id,bill_number', 'lines.salesInvoice:id,invoice_number')->findOrFail($id);
         $this->attachCreatorNames([$journal]);
 
         return $journal;
@@ -203,8 +205,9 @@ class JournalEntryService
         }
         $controlValidation = $this->validator->validateNoControlAccounts($lines);
         if (! $controlValidation['valid']) {
-            throw ApiException::make(ApiErrorCode::VALIDATION_ERROR, 'Manual journal cannot use protected control accounts.', 422, (array) ($controlValidation['errors'] ?? []));
+            throw ApiException::make(ApiErrorCode::VALIDATION_ERROR, (string) (reset($controlValidation['errors'])[0] ?? ''), 422, (array) ($controlValidation['errors'] ?? []));
         }
+        $lines = $this->subsidiaryLines->check($lines);
 
         $journalNumber = $this->documentNumberService->generate($company, DocumentType::JOURNAL_ENTRY, $journalDate);
 
@@ -247,6 +250,7 @@ class JournalEntryService
             ]);
 
             if ($shouldAutoPost) {
+                $this->recordSubsidiary($journal);
                 $this->audit('journal.posted', $journal, $userId);
             }
 
@@ -279,6 +283,10 @@ class JournalEntryService
                 TransactionPolicyService::UNPOSTED_STATUSES,
             );
 
+            if ($journal->isPosted()) {
+                $this->subsidiaryLines->reverse('manual_journal', (int) $journal->id, 'Diedit setelah posting');
+            }
+
             $lines = $this->normalizer->normalize((array) ($data['lines'] ?? []));
             $validation = $this->validator->validateLines($lines, requireActiveAccounts: true);
             if (! $validation['valid']) {
@@ -288,8 +296,9 @@ class JournalEntryService
             }
             $controlValidation = $this->validator->validateNoControlAccounts($lines);
             if (! $controlValidation['valid']) {
-                throw ApiException::make(ApiErrorCode::VALIDATION_ERROR, 'Manual journal cannot use protected control accounts.', 422, (array) ($controlValidation['errors'] ?? []));
+                throw ApiException::make(ApiErrorCode::VALIDATION_ERROR, (string) (reset($controlValidation['errors'])[0] ?? ''), 422, (array) ($controlValidation['errors'] ?? []));
             }
+            $lines = $this->subsidiaryLines->check($lines);
 
             $userId = auth()->id();
             $oldSnapshot = $this->snapshotForRevision($journal);
@@ -326,6 +335,9 @@ class JournalEntryService
             $journal->lines()->createMany($lines);
 
             $journal = $journal->refresh()->load('lines.account');
+            if ($journal->isPosted()) {
+                $this->recordSubsidiary($journal);
+            }
 
             $newSnapshot = $this->snapshotForRevision($journal);
             $this->revisionService->recordEdit(
@@ -400,6 +412,7 @@ class JournalEntryService
             }
 
             $journal = $this->postingService->post($journal, $userId);
+            $this->recordSubsidiary($journal);
             $this->audit('journal.posted', $journal, $userId);
 
             return $journal;
@@ -428,6 +441,7 @@ class JournalEntryService
 
             $oldSnapshot = $this->snapshotForRevision($journal);
 
+            $this->subsidiaryLines->reverse('manual_journal', (int) $journal->id, $reason);
             $journal = $this->voidService->void($journal, $reason, $userId);
 
             $this->revisionService->recordVoid(
@@ -496,7 +510,19 @@ class JournalEntryService
      */
     private function dependents(JournalEntry $journal): array
     {
-        return app(TransactionDependents::class)->reconciledJournals([(int) $journal->id]);
+        return array_merge(
+            app(TransactionDependents::class)->reconciledJournals([(int) $journal->id]),
+            $this->subsidiaryLines->dependents('manual_journal', (int) $journal->id),
+        );
+    }
+
+    /** Baris akun utang/piutang usaha masuk buku pembantu begitu jurnalnya terposting. */
+    private function recordSubsidiary(JournalEntry $journal): void
+    {
+        $this->subsidiaryLines->record([
+            'type' => 'manual_journal', 'id' => (int) $journal->id, 'number' => (string) $journal->journal_number,
+            'date' => $journal->journal_date->toDateString(), 'journal_entry_id' => (int) $journal->id,
+        ], $this->subsidiaryLines->check($journal->lines()->get()->toArray()));
     }
 
     private function audit(string $event, JournalEntry $journal, ?int $userId, array $meta = []): void
@@ -563,6 +589,9 @@ class JournalEntryService
                     'account_id' => $line->account_id,
                     'department_id' => $line->department_id,
                     'project_id' => $line->project_id,
+                    'contact_id' => $line->contact_id,
+                    'vendor_bill_id' => $line->vendor_bill_id,
+                    'sales_invoice_id' => $line->sales_invoice_id,
                     'description' => $line->description,
                     'debit' => (string) $line->debit,
                     'credit' => (string) $line->credit,

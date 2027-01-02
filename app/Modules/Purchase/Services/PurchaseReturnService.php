@@ -2,6 +2,7 @@
 
 namespace App\Modules\Purchase\Services;
 
+use App\Modules\Accounting\Support\SubsidiaryLines;
 use App\Modules\Inventory\Services\InventoryPurchaseIntegrationService;
 use App\Modules\Journal\Models\JournalEntry;
 use App\Modules\MasterData\Models\AccountMapping;
@@ -231,6 +232,8 @@ class PurchaseReturnService
      */
     public function createFromVendorBill(VendorBill $bill, array $overrides = []): PurchaseReturn
     {
+        SubsidiaryLines::assertOwnDocument($bill);
+
         return DocumentLock::run($bill, function () use ($bill, $overrides): PurchaseReturn {
             $bill->loadMissing('lines');
             $this->guardReturnableBill($bill);

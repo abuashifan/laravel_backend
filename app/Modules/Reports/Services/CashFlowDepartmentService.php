@@ -263,7 +263,7 @@ class CashFlowDepartmentService extends CashFlowDirectService
         foreach ($allocations as $docId => $perTarget) {
             $acc = [];
             foreach ($perTarget as $targetId => $amount) {
-                foreach ($this->normalise($weights[$targetId] ?? []) as $dk => $share) {
+                foreach ($this->normalise($weights[$targetId] ?? []) ?: [self::NONE => 1.0] as $dk => $share) {
                     $acc[$dk] = ($acc[$dk] ?? 0.0) + $amount * $share;
                 }
             }

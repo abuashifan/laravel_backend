@@ -163,24 +163,7 @@ class CashBasisIncomeService extends CashFlowDepartmentService
             }
         }
 
-        $invoiceIds = [];
-        foreach ($alloc as $perInvoice) {
-            foreach (array_keys($perInvoice) as $id) {
-                $invoiceIds[$id] = true;
-            }
-        }
-        $invoiceIds = array_keys($invoiceIds);
-        $months = $invoiceIds === [] ? collect() : $db->table('sales_invoices')->whereIn('id', $invoiceIds)->pluck('invoice_date', 'id');
-
-        $weights = []; // invoice => dept => [total, tax]
-        if ($invoiceIds !== []) {
-            foreach ($db->table('sales_invoice_lines')->whereIn('sales_invoice_id', $invoiceIds)
-                ->selectRaw('sales_invoice_id, department_id, SUM(line_total) as lt, SUM(tax_amount) as tx')
-                ->groupBy('sales_invoice_id', 'department_id')->get() as $w) {
-                $key = $w->department_id === null ? self::NONE : (string) (int) $w->department_id;
-                $weights[(int) $w->sales_invoice_id][$key] = ['lt' => (float) $w->lt, 'tx' => (float) $w->tx];
-            }
-        }
+        $invoices = $this->invoiceParts(array_merge([], ...array_map('array_keys', array_values($alloc))));
 
         $out = [];
         foreach ($alloc as $receiptId => $perInvoice) {
@@ -190,21 +173,69 @@ class CashBasisIncomeService extends CashFlowDepartmentService
                 $share = $total > 0 ? $amount / $total : 0.0;
                 // PPh yang dipotong pelanggan mengurangi bagian pendapatan, bukan PPN: PPN tetap diterima penuh.
                 $grossUp = $amount > 0 ? 1 + ($withheld[$receiptId][$invoiceId] ?? 0.0) / $amount : 1.0;
-                $invoiceMonth = isset($months[$invoiceId]) ? substr((string) $months[$invoiceId], 0, 7) : null;
-                $w = $weights[$invoiceId] ?? [];
-                $sumLt = array_sum(array_column($w, 'lt'));
-                if ($sumLt <= 0) {
-                    $parts[] = ['dept' => self::NONE, 'invoice_month' => $invoiceMonth, 'net' => $share, 'tax' => 0.0];
-
-                    continue;
-                }
-                foreach ($w as $dept => $v) {
-                    $deptShare = $share * $v['lt'] / $sumLt;
-                    $taxFrac = $v['lt'] > 0 ? min(1.0, max(0.0, $v['tx'] / $v['lt'] * $grossUp)) : 0.0;
-                    $parts[] = ['dept' => (string) $dept, 'invoice_month' => $invoiceMonth, 'net' => $deptShare * (1 - $taxFrac), 'tax' => $deptShare * $taxFrac];
+                foreach ($invoices[$invoiceId] ?? [] as $part) {
+                    $tax = min(1.0, $part['tax'] * $grossUp);
+                    $parts[] = ['dept' => $part['dept'], 'invoice_month' => $part['invoice_month'], 'net' => $share * $part['share'] * (1 - $tax), 'tax' => $share * $part['share'] * $tax];
                 }
             }
             $out[$receiptId] = $parts;
+        }
+
+        return $out;
+    }
+
+    /**
+     * Isi tiap faktur: porsi per departemen, bulan faktur, dan bagian PPN. Piutang yang dicatat lewat jurnal dipecah
+     * menurut akun lawannya; hanya bagian yang lawannya akun pendapatan yang dihitung sebagai pendapatan.
+     *
+     * @param  int[]  $invoiceIds
+     * @return array<int,list<array{dept:string,invoice_month:?string,share:float,tax:float}>>
+     */
+    private function invoiceParts(array $invoiceIds): array
+    {
+        $invoiceIds = array_values(array_unique($invoiceIds));
+        if ($invoiceIds === []) {
+            return [];
+        }
+        $db = DB::connection('tenant');
+        $invoices = $db->table('sales_invoices')->whereIn('id', $invoiceIds)->get(['id', 'invoice_date', 'from_journal', 'journal_entry_id']);
+        $lines = $db->table('sales_invoice_lines')->whereIn('sales_invoice_id', $invoiceIds)
+            ->selectRaw('sales_invoice_id, department_id, SUM(line_total) as lt, SUM(tax_amount) as tx')
+            ->groupBy('sales_invoice_id', 'department_id')->get()->groupBy('sales_invoice_id');
+        $contras = $db->table('journal_entry_lines as jel')->join('chart_of_accounts as coa', 'coa.id', '=', 'jel.account_id')
+            ->whereIn('jel.journal_entry_id', $invoices->where('from_journal', true)->pluck('journal_entry_id')->filter()->all())
+            ->where('jel.credit', '>', 0)
+            ->selectRaw('jel.journal_entry_id, jel.department_id, coa.account_type, SUM(jel.credit) as amount')
+            ->groupBy('jel.journal_entry_id', 'jel.department_id', 'coa.account_type')->get()->groupBy('journal_entry_id');
+
+        $out = [];
+        foreach ($invoices as $invoice) {
+            $id = (int) $invoice->id;
+            $month = substr((string) $invoice->invoice_date, 0, 7);
+            $out[$id] = [];
+            $dept = fn (object $row): string => $row->department_id === null ? self::NONE : (string) (int) $row->department_id;
+            if ($invoice->from_journal) {
+                $rows = $contras->get($invoice->journal_entry_id, collect());
+                $total = (float) $rows->sum('amount');
+                foreach ($rows->where('account_type', 'revenue') as $row) {
+                    $out[$id][] = ['dept' => $dept($row), 'invoice_month' => $month, 'share' => (float) $row->amount / $total, 'tax' => 0.0];
+                }
+
+                continue;
+            }
+            $rows = $lines->get($id, collect());
+            $total = (float) $rows->sum('lt');
+            if ($total <= 0) {
+                $out[$id][] = ['dept' => self::NONE, 'invoice_month' => $month, 'share' => 1.0, 'tax' => 0.0];
+
+                continue;
+            }
+            foreach ($rows as $row) {
+                $out[$id][] = [
+                    'dept' => $dept($row), 'invoice_month' => $month, 'share' => (float) $row->lt / $total,
+                    'tax' => (float) $row->lt > 0 ? max(0.0, (float) $row->tx / (float) $row->lt) : 0.0,
+                ];
+            }
         }
 
         return $out;
@@ -254,6 +285,9 @@ class CashBasisIncomeService extends CashFlowDepartmentService
             $byJe[(int) $r->je_id][] = $r;
         }
 
+        $settled = $this->settledInvoices(array_map(fn ($j) => (int) $j->je_id, $otherJes));
+        $invoices = $this->invoiceParts(array_merge([], ...array_map('array_keys', array_values($settled))));
+
         foreach ($otherJes as $je) {
             $contras = $byJe[(int) $je->je_id] ?? [];
             $total = (float) array_sum(array_map(fn ($c) => (float) $c->weight, $contras));
@@ -262,6 +296,16 @@ class CashBasisIncomeService extends CashFlowDepartmentService
             }
             $cashIn = (float) $je->total_debit;
             $month = substr((string) $je->journal_date, 0, 7);
+            foreach ($settled[(int) $je->je_id] ?? [] as $invoiceId => $amount) {
+                foreach ($invoices[$invoiceId] ?? [] as $part) {
+                    $row = $part['invoice_month'] > $month ? 'receipt_advance' : 'receipt_current';
+                    $cash = $cashIn * $amount / $total * $part['share'];
+                    $facts[] = ['row' => $row, 'month' => $month, 'dept' => $part['dept'], 'amount' => $cash * (1 - $part['tax'])];
+                    if ($part['tax'] > 0) {
+                        $facts[] = ['row' => 'receipt_tax', 'month' => $month, 'dept' => $part['dept'], 'amount' => $cash * $part['tax']];
+                    }
+                }
+            }
             foreach ($contras as $c) {
                 if ($c->account_type !== 'revenue') {
                     continue;
@@ -274,6 +318,42 @@ class CashBasisIncomeService extends CashFlowDepartmentService
                 ];
             }
         }
+    }
+
+    /**
+     * Faktur yang dilunasi lewat Jurnal Umum atau dokumen kas.
+     *
+     * @param  int[]  $journalIds
+     * @return array<int,array<int,float>> jurnal => faktur => jumlah
+     */
+    private function settledInvoices(array $journalIds): array
+    {
+        $out = [];
+        foreach (DB::connection('tenant')->table('journal_settlements')->where('status', 'posted')->whereNotNull('sales_invoice_id')->whereIn('journal_entry_id', $journalIds)->get(['journal_entry_id', 'sales_invoice_id', 'amount']) as $row) {
+            $out[(int) $row->journal_entry_id][(int) $row->sales_invoice_id] = ($out[(int) $row->journal_entry_id][(int) $row->sales_invoice_id] ?? 0.0) + (float) $row->amount;
+        }
+
+        return $out;
+    }
+
+    /**
+     * Kas masuk untuk faktur yang dicatat lewat Jurnal Umum atau dokumen kas, bukan lewat Penerimaan Penjualan.
+     */
+    public function invoiceCashViaJournals(string $start, string $end): float
+    {
+        $cashIds = array_map(fn ($a) => (int) $a['account_id'], $this->getCashAccounts());
+        $journals = DB::connection('tenant')->table('journal_settlements')->where('status', 'posted')->whereNotNull('sales_invoice_id')
+            ->whereDate('settlement_date', '>=', $start)->whereDate('settlement_date', '<=', $end)
+            ->groupBy('journal_entry_id')->selectRaw('journal_entry_id, SUM(amount) as amount')->pluck('amount', 'journal_entry_id');
+        if ($journals->isEmpty() || $cashIds === []) {
+            return 0.0;
+        }
+
+        return round((float) $this->baseReportableCashLineQuery()->whereIn('je.id', $journals->keys()->all())
+            ->groupBy('je.id')
+            ->selectRaw('je.id, SUM(CASE WHEN jel.account_id IN ('.implode(',', $cashIds).') THEN jel.debit ELSE 0 END) as cash, SUM(CASE WHEN jel.account_id IN ('.implode(',', $cashIds).') THEN 0 ELSE jel.debit + jel.credit END) as contra')
+            ->get()
+            ->sum(fn (object $row): float => (float) $row->contra > 0 ? (float) $row->cash * (float) $journals[$row->id] / (float) $row->contra : 0.0), 2);
     }
 
     /**

@@ -65,6 +65,8 @@ class InvoiceSettlementSummaryService
         $returns = $ids === [] ? [] : $this->grouped($db->table($c['ret'])->where('status', 'posted')->whereDate($c['ret_date'], '<=', $asOf)->whereIn($c['ret_fk'], $ids), $c['ret_fk'], 'SUM(grand_total) as amount, MAX('.$c['ret_date'].') as last');
         $refunds = $ids === [] ? [] : $this->grouped($db->table($c['refund'])->where('status', 'posted')->whereDate('refund_date', '<=', $asOf)->whereIn($c['refund_fk'], $ids), $c['refund_fk'], 'SUM(amount) as amount, MAX(refund_date) as last');
 
+        $journals = $ids === [] ? [] : $this->grouped($db->table('journal_settlements')->where('status', 'posted')->whereDate('settlement_date', '<=', $asOf)->whereIn($c['doc_fk'], $ids), $c['doc_fk'], 'SUM(amount) as amount, MAX(settlement_date) as last');
+
         $names = $docs->isEmpty() ? collect() : $db->table('contacts')->whereIn('id', $docs->pluck('party_id')->unique()->all())->pluck('name', 'id');
 
         $parties = [];
@@ -77,8 +79,9 @@ class InvoiceSettlementSummaryService
             $deposit = (float) ($alloc[$id]['amount'] ?? 0);
             $returned = (float) ($returns[$id]['amount'] ?? 0);
             $refunded = (float) ($refunds[$id]['amount'] ?? 0);
-            $outstanding = round($grand - $cash - $discount - $withheld - $deposit - $returned + $refunded, 2);
-            $lastPayment = collect([$paid[$id]['last'] ?? null, $alloc[$id]['last'] ?? null])->filter()->map(fn ($x) => substr((string) $x, 0, 10))->max();
+            $viaJournal = (float) ($journals[$id]['amount'] ?? 0);
+            $outstanding = round($grand - $cash - $discount - $withheld - $deposit - $viaJournal - $returned + $refunded, 2);
+            $lastPayment = collect([$paid[$id]['last'] ?? null, $alloc[$id]['last'] ?? null, $journals[$id]['last'] ?? null])->filter()->map(fn ($x) => substr((string) $x, 0, 10))->max();
             $date = substr((string) $d->date, 0, 10);
             $due = $d->due_date ? substr((string) $d->due_date, 0, 10) : null;
             $settled = $outstanding <= 0.005;
@@ -92,6 +95,7 @@ class InvoiceSettlementSummaryService
                 'grand_total' => round($grand, 2),
                 'cash_paid' => round($cash, 2),
                 'deposit_used' => round($deposit, 2),
+                'via_journal' => round($viaJournal, 2),
                 'settlement_discount' => round($discount, 2),
                 'withheld' => round($withheld, 2),
                 'returned' => round($returned, 2),
@@ -140,6 +144,7 @@ class InvoiceSettlementSummaryService
             'grand_total' => $sum('grand_total'),
             'cash_paid' => $sum('cash_paid'),
             'deposit_used' => $sum('deposit_used'),
+            'via_journal' => $sum('via_journal'),
             'settlement_discount' => $sum('settlement_discount'),
             'withheld' => $sum('withheld'),
             'returned' => $sum('returned'),

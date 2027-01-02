@@ -48,6 +48,7 @@ class SalesInvoice extends Model
         'invoice_date' => 'date',
         'due_date' => 'date',
         'is_taxable' => 'boolean',
+        'from_journal' => 'boolean',
         'tax_included' => 'boolean',
         'metadata' => 'array',
         'approved_at' => 'datetime',

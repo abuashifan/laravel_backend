@@ -208,6 +208,7 @@ class ChartOfAccountService
         $data['normal_balance'] = $this->validateNormalBalance($accountType, $data['normal_balance'] ?? null);
 
         $this->validateCashBank($accountType, (bool) ($data['is_cash_bank'] ?? false));
+        $this->validateSubsidiary($accountType, $data['subsidiary_type'] ?? null);
 
         $code = (string) $data['account_code'];
         if (ChartOfAccount::query()->where('account_code', $code)->exists()) {
@@ -236,6 +237,7 @@ class ChartOfAccountService
         }
 
         $this->validateCashBank($accountType, (bool) ($data['is_cash_bank'] ?? $account->is_cash_bank));
+        $this->validateSubsidiary($accountType, array_key_exists('subsidiary_type', $data) ? $data['subsidiary_type'] : $account->subsidiary_type);
 
         if (! empty($data['account_code']) && $data['account_code'] !== $account->account_code) {
             if (ChartOfAccount::query()->where('account_code', (string) $data['account_code'])->exists()) {
@@ -358,6 +360,18 @@ class ChartOfAccountService
     {
         if ($isCashBank && $accountType !== 'asset') {
             throw ApiException::make('INVALID_CASH_BANK_ACCOUNT_TYPE', 'is_cash_bank is only allowed for asset accounts.', 422);
+        }
+    }
+
+    /** Tanda utang usaha hanya untuk akun liabilitas, piutang usaha hanya untuk akun aset. */
+    private function validateSubsidiary(string $accountType, ?string $subsidiaryType): void
+    {
+        $required = ['payable' => 'liability', 'receivable' => 'asset'][$subsidiaryType] ?? null;
+        if ($required !== null && $accountType !== $required) {
+            $message = $subsidiaryType === 'payable'
+                ? 'Utang usaha hanya untuk akun bertipe Liabilitas.'
+                : 'Piutang usaha hanya untuk akun bertipe Aset.';
+            throw ApiException::make('INVALID_SUBSIDIARY_TYPE', $message, 422, ['subsidiary_type' => [$message]]);
         }
     }
 }

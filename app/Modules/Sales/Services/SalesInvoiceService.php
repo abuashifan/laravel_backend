@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sales\Services;
 
+use App\Modules\Accounting\Support\SubsidiaryLines;
 use App\Modules\Inventory\Services\InventorySalesIntegrationService;
 use App\Modules\Journal\Models\JournalEntry;
 use App\Modules\MasterData\Models\AccountMapping;
@@ -81,7 +82,7 @@ class SalesInvoiceService
      */
     public function list(array $filters = []): LengthAwarePaginator|Collection
     {
-        $query = SalesInvoice::query()->with('customer', 'paymentTerm');
+        $query = SalesInvoice::query()->where('from_journal', false)->with('customer', 'paymentTerm');
 
         if (! empty($filters['customer_id'])) {
             $query->where('customer_id', (int) $filters['customer_id']);
@@ -164,6 +165,8 @@ class SalesInvoiceService
      */
     public function update(SalesInvoice $invoice, array $data): SalesInvoice
     {
+        SubsidiaryLines::assertOwnDocument($invoice);
+
         return DocumentLock::run($invoice, function () use ($invoice, $data): SalesInvoice {
             return $this->withDocumentHistory($invoice, fn (): SalesInvoice => $this->applyUpdate($invoice, $data));
         });
@@ -207,6 +210,8 @@ class SalesInvoiceService
      */
     public function delete(SalesInvoice $invoice, ?string $reason = null): void
     {
+        SubsidiaryLines::assertOwnDocument($invoice);
+
         DocumentLock::run($invoice, function () use ($invoice, $reason): void {
             $this->changePolicy()->assertDocumentChange(
                 TransactionPolicyService::CHANGE_DELETE,
@@ -265,6 +270,7 @@ class SalesInvoiceService
             $deps->documents('penerimaan pembayaran', $receipts),
             $deps->documents('retur penjualan', $returns),
             $deps->documents('alokasi deposit pelanggan', $manualAllocations),
+            SubsidiaryLines::settlementNumbers('sales_invoice_id', [(int) $invoice->id]),
         );
     }
 
@@ -320,6 +326,8 @@ class SalesInvoiceService
      */
     public function updateUntaxedReason(SalesInvoice $invoice, ?string $reason): SalesInvoice
     {
+        SubsidiaryLines::assertOwnDocument($invoice);
+
         return DocumentLock::run($invoice, function () use ($invoice, $reason): SalesInvoice {
             if ($invoice->status === 'void' || $invoice->is_taxable || (float) $invoice->tax_total > 0) {
                 throw ApiException::make('UNTAXED_REASON_NOT_APPLICABLE', 'Alasan hanya bisa diisi pada faktur tanpa PPN yang tidak dibatalkan.', 422);
@@ -438,6 +446,8 @@ class SalesInvoiceService
 
     public function approve(SalesInvoice $invoice): SalesInvoice
     {
+        SubsidiaryLines::assertOwnDocument($invoice);
+
         return DocumentLock::run($invoice, function () use ($invoice): SalesInvoice {
             if ($invoice->status !== 'draft') {
                 throw ApiException::make('INVALID_SALES_INVOICE_STATUS', 'Invalid sales invoice status transition.', 422);
@@ -455,6 +465,8 @@ class SalesInvoiceService
 
     public function post(SalesInvoice $invoice, ?float $appliedDownPaymentAmount = null): SalesInvoice
     {
+        SubsidiaryLines::assertOwnDocument($invoice);
+
         return DocumentLock::run($invoice, function () use ($invoice, $appliedDownPaymentAmount): SalesInvoice {
             if (! in_array($invoice->status, ['draft', 'approved'], true)) {
                 throw ApiException::make('INVALID_SALES_INVOICE_STATUS', 'Invoice cannot be posted from current status.', 422);
@@ -502,6 +514,8 @@ class SalesInvoiceService
 
     public function void(SalesInvoice $invoice, ?string $reason = null): SalesInvoice
     {
+        SubsidiaryLines::assertOwnDocument($invoice);
+
         return DocumentLock::run($invoice, function () use ($invoice, $reason): SalesInvoice {
             if ($invoice->status === 'void') {
                 throw ApiException::make('SALES_INVOICE_ALREADY_VOID', 'Sales invoice already void.', 422);

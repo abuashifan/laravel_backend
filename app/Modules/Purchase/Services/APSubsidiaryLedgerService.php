@@ -2,6 +2,7 @@
 
 namespace App\Modules\Purchase\Services;
 
+use App\Modules\Accounting\Models\JournalSettlement;
 use App\Modules\Purchase\Models\PurchaseReturn;
 use App\Modules\Purchase\Models\PurchaseReturnRefund;
 use App\Modules\Purchase\Models\VendorBill;
@@ -67,7 +68,7 @@ class APSubsidiaryLedgerService
                 }
 
                 $movements = $this->calculateRunningBalance($inPeriod->all(), $opening);
-                $payments = $inPeriod->whereIn('document_type', ['vendor_payment', 'vendor_deposit_allocation']);
+                $payments = $inPeriod->whereIn('document_type', ['vendor_payment', 'vendor_deposit_allocation', 'journal_settlement']);
                 $bill = $bills->get($billId);
 
                 return [
@@ -78,7 +79,7 @@ class APSubsidiaryLedgerService
                     'status' => $bill?->status,
                     'grand_total' => round((float) ($bill?->grand_total ?? 0), 2),
                     'opening_balance' => $opening,
-                    'billed_amount' => round((float) $inPeriod->where('document_type', 'vendor_bill')->sum('credit'), 2),
+                    'billed_amount' => round((float) $inPeriod->whereIn('document_type', ['vendor_bill', 'journal_bill'])->sum('credit'), 2),
                     'payment_count' => $payments->count(),
                     'paid_amount' => round((float) $payments->sum('debit'), 2),
                     'returned_amount' => round((float) $inPeriod->where('document_type', 'purchase_return')->sum('debit'), 2),
@@ -164,6 +165,7 @@ class APSubsidiaryLedgerService
             $laterMovements = collect($this->paymentMovements($laterFilters))
                 ->merge($this->depositAllocationMovements($laterFilters))
                 ->merge($this->returnMovements($laterFilters))
+                ->merge($this->journalSettlementMovements($laterFilters))
                 ->groupBy('bill_id');
         }
 
@@ -200,8 +202,9 @@ class APSubsidiaryLedgerService
                 // Rewind later allocations against the stored totals, including balances imported without payment history.
                 $payments = $movements->where('document_type', 'vendor_payment');
                 $laterDeposits = (float) $movements->where('document_type', 'vendor_deposit_allocation')->sum('debit');
+                $laterJournals = (float) $movements->where('document_type', 'journal_settlement')->sum('debit');
                 $laterReturns = (float) $movements->where('document_type', 'purchase_return')->sum('debit');
-                $row['paid_amount'] = max(0, round($row['paid_amount'] - $laterDeposits - (float) $payments->sum('cash_amount'), 2));
+                $row['paid_amount'] = max(0, round($row['paid_amount'] - $laterDeposits - $laterJournals - (float) $payments->sum('cash_amount'), 2));
                 $row['settlement_discount_amount'] = max(0, round($row['settlement_discount_amount'] - (float) $payments->sum('settlement_discount_amount'), 2));
                 $row['returned_amount'] = max(0, round($row['returned_amount'] - $laterReturns, 2));
                 $row['balance_due'] = max(0, round($row['grand_total'] - $row['paid_amount'] - $row['settlement_discount_amount'] - $row['returned_amount'], 2));
@@ -223,6 +226,7 @@ class APSubsidiaryLedgerService
             ->merge($this->paymentMovements($filters))
             ->merge($this->depositAllocationMovements($filters))
             ->merge($this->returnMovements($filters))
+            ->merge($this->journalSettlementMovements($filters))
             ->merge($this->returnRefundMovements($filters));
 
         return $movements
@@ -252,14 +256,14 @@ class APSubsidiaryLedgerService
                 optional($bill->bill_date)->toDateString(),
                 $bill->vendor_id,
                 $bill->vendor?->name,
-                'vendor_bill',
+                $bill->from_journal ? 'journal_bill' : 'vendor_bill',
                 $bill->id,
                 $bill->bill_number,
-                'Vendor bill '.$bill->bill_number,
+                $bill->from_journal ? trim('Utang dari jurnal. '.$bill->notes) : 'Vendor bill '.$bill->bill_number,
                 0.0,
                 (float) $bill->grand_total,
-                'vendor_bill',
-                $bill->id,
+                $bill->from_journal ? (string) $bill->source_type : 'vendor_bill',
+                $bill->from_journal ? (int) $bill->source_id : $bill->id,
                 $bill->ap_account_id,
                 $bill->apAccount?->account_code,
                 $bill->apAccount?->account_name,
@@ -429,6 +433,37 @@ class APSubsidiaryLedgerService
             ->all();
     }
 
+    /** Utang yang dikurangi lewat Jurnal Umum atau dokumen kas. */
+    private function journalSettlementMovements(array $filters): array
+    {
+        return JournalSettlement::query()
+            ->with('contact', 'account', 'vendorBill')
+            ->where('status', 'posted')
+            ->whereNotNull('vendor_bill_id')
+            ->when($filters['vendor_id'] ?? null, fn ($query, $id) => $query->where('contact_id', $id))
+            ->when($filters['bill_id'] ?? null, fn ($query, $id) => $query->where('vendor_bill_id', $id))
+            ->when($filters['start_date'] ?? null, fn ($query, $date) => $query->where('settlement_date', '>=', $date))
+            ->when($this->endBefore($filters), fn ($query, $date) => $query->where('settlement_date', '<', $date))
+            ->get()
+            ->map(fn (JournalSettlement $row): array => $this->movement(
+                $row->settlement_date->toDateString(),
+                (int) $row->contact_id,
+                $row->contact?->name,
+                'journal_settlement',
+                $row->id,
+                $row->source_number,
+                trim('Pengurangan '.$row->vendorBill?->bill_number.'. '.$row->description),
+                (float) $row->amount,
+                0.0,
+                $row->source_type,
+                (int) $row->source_id,
+                (int) $row->account_id,
+                $row->account?->account_code,
+                $row->account?->account_name,
+            ) + ['bill_id' => $row->vendor_bill_id])
+            ->all();
+    }
+
     private function billBaseQuery(array $filters)
     {
         return VendorBill::query()
@@ -505,11 +540,12 @@ class APSubsidiaryLedgerService
     private function movementSortOrder(string $type): int
     {
         return match ($type) {
-            'vendor_bill' => 10,
+            'vendor_bill', 'journal_bill' => 10,
             'vendor_deposit_allocation' => 20,
             'vendor_payment' => 30,
             'purchase_return' => 40,
             'purchase_return_refund' => 50,
+            'journal_settlement' => 35,
             default => 99,
         };
     }

@@ -13,6 +13,19 @@ class JournalValidationService
     private const TOLERANCE = 0.0001;
 
     /**
+     * Akun yang saldonya dirinci oleh dokumen dan kartunya sendiri. Akun utang dan piutang usaha boleh dipakai, dengan
+     * syarat pemasok atau pelanggannya diisi (`SubsidiaryLines`).
+     */
+    private const DOCUMENT_ACCOUNTS = [
+        'inventory.asset' => 'persediaan',
+        'sales.customer_deposit' => 'uang muka pelanggan',
+        'purchase.vendor_deposit' => 'uang muka pemasok',
+        'purchase.inventory_interim' => 'penerimaan barang',
+        'sales.tax_output' => 'PPN keluaran',
+        'purchase.tax_input' => 'PPN masukan',
+    ];
+
+    /**
      * @param  array<int,array<string,mixed>>  $lines
      * @return array{valid:bool,errors:array,warnings:array,totals:array{debit:string,credit:string,difference:string}}
      */
@@ -273,16 +286,7 @@ class JournalValidationService
 
         $controlAccountIds = AccountMapping::query()
             ->where('is_active', true)
-            ->whereIn('mapping_key', [
-                'sales.accounts_receivable',
-                'purchase.accounts_payable',
-                'inventory.asset',
-                'sales.customer_deposit',
-                'purchase.vendor_deposit',
-                'purchase.inventory_interim',
-                'sales.tax_output',
-                'purchase.tax_input',
-            ])
+            ->whereIn('mapping_key', array_keys(self::DOCUMENT_ACCOUNTS))
             ->whereNotNull('account_id')
             ->pluck('mapping_key', 'account_id')
             ->all();
@@ -294,7 +298,7 @@ class JournalValidationService
         foreach ($lines as $i => $line) {
             $accountId = isset($line['account_id']) ? (int) $line['account_id'] : null;
             if ($accountId && isset($controlAccountIds[$accountId])) {
-                $errors["lines.$i.account_id"][] = 'Manual journal cannot use protected control account '.$controlAccountIds[$accountId].'.';
+                $errors["lines.$i.account_id"][] = sprintf('Baris %d: akun %s diisi otomatis oleh dokumennya, jadi tidak bisa dipakai di Jurnal Umum.', $i + 1, self::DOCUMENT_ACCOUNTS[$controlAccountIds[$accountId]]);
             }
         }
 

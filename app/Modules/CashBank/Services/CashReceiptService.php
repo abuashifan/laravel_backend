@@ -2,6 +2,7 @@
 
 namespace App\Modules\CashBank\Services;
 
+use App\Modules\Accounting\Support\SubsidiaryLines;
 use App\Modules\CashBank\Models\CashReceipt;
 use App\Modules\Journal\Models\JournalEntry;
 use App\Modules\Settings\Support\AutoPostsOnCreate;
@@ -58,6 +59,7 @@ class CashReceiptService
         private readonly TransactionDateGuardService $dateGuardService,
         private readonly CashBankAccountService $cashBankAccountService,
         private readonly TransactionVoidEffectService $voidEffectService,
+        private readonly SubsidiaryLines $subsidiaryLines,
         private readonly ?AuditLogService $auditLogService = null,
     ) {}
 
@@ -85,7 +87,7 @@ class CashReceiptService
 
     public function find(int $id): CashReceipt
     {
-        return CashReceipt::query()->with('lines.account', 'contact', 'cashBankAccount')->findOrFail($id);
+        return CashReceipt::query()->with('lines.account', 'lines.contact:id,name', 'lines.vendorBill:id,bill_number', 'lines.salesInvoice:id,invoice_number', 'contact', 'cashBankAccount')->findOrFail($id);
     }
 
     /** Langsung terposting bila perusahaan memakai auto post; lihat catatan di CashPaymentService::create(). */
@@ -134,6 +136,7 @@ class CashReceiptService
                 ], ['lines_sum' => $sum]);
             }
 
+            $lines = $this->subsidiaryLines->check($lines, 'credit', isset($data['contact_id']) ? (int) $data['contact_id'] : null);
             $receipt->lines()->createMany(array_map(function ($ln) {
                 return array_merge($ln, [
                     'line_order' => (int) ($ln['line_order'] ?? 1),
@@ -162,7 +165,12 @@ class CashReceiptService
                 throw ApiException::make('LINES_REQUIRED', 'Cash receipt lines are required.', 422);
             }
 
+            $checked = $this->subsidiaryLines->check($receipt->lines->toArray(), 'credit', ((int) $receipt->contact_id) ?: null);
             $journal = $this->journal($receipt);
+            $this->subsidiaryLines->record([
+                'type' => 'cash_receipt', 'id' => (int) $receipt->id, 'number' => (string) $receipt->receipt_number,
+                'date' => $receipt->receipt_date->toDateString(), 'journal_entry_id' => (int) $journal->id,
+            ], $checked, 'credit');
             $receipt->status = 'posted';
             $receipt->journal_entry_id = $journal->id;
             $receipt->posted_by = auth()->id();
@@ -182,6 +190,7 @@ class CashReceiptService
             $reason = $this->voidEffectService->requireReason($reason);
             $this->guardDate((string) $receipt->receipt_date, 'void');
 
+            $this->subsidiaryLines->reverse('cash_receipt', (int) $receipt->id, $reason);
             $journalIds = $this->voidEffectService->voidJournalsForSource('cash_receipt', (int) $receipt->id, $reason);
             $receipt->status = 'void';
             $receipt->voided_by = auth()->id();
@@ -222,6 +231,7 @@ class CashReceiptService
             $wasPosted = $receipt->status === 'posted';
             if ($wasPosted) {
                 $this->guardDate((string) $receipt->receipt_date, 'void');
+                $this->subsidiaryLines->reverse('cash_receipt', (int) $receipt->id, 'Diedit setelah posting');
                 $this->voidEffectService->voidJournalsForSource('cash_receipt', (int) $receipt->id, 'Diedit setelah posting');
                 $receipt->status = 'draft';
                 $receipt->journal_entry_id = null;
@@ -269,7 +279,10 @@ class CashReceiptService
      */
     public function dependents(CashReceipt $receipt): array
     {
-        return app(TransactionDependents::class)->reconciledSource('cash_receipt', (int) $receipt->id);
+        return array_merge(
+            app(TransactionDependents::class)->reconciledSource('cash_receipt', (int) $receipt->id),
+            $this->subsidiaryLines->dependents('cash_receipt', (int) $receipt->id),
+        );
     }
 
     private function updateDraft(CashReceipt $receipt, array $data): CashReceipt
@@ -279,7 +292,7 @@ class CashReceiptService
             throw ApiException::make('CASH_BANK_ACCOUNT_REQUIRED', 'Cash/bank account must be a cash/bank marked COA.', 422);
         }
 
-        $lines = $data['lines'] ?? $receipt->lines()->get()->map(fn ($line) => $line->only(['account_id', 'amount', 'description', 'department_id', 'project_id', 'line_order']))->all();
+        $lines = $data['lines'] ?? $receipt->lines()->get()->map(fn ($line) => $line->only(['account_id', 'amount', 'description', 'department_id', 'project_id', 'contact_id', 'vendor_bill_id', 'sales_invoice_id', 'line_order']))->all();
         if ($lines === []) {
             throw ApiException::make('LINES_REQUIRED', 'Cash receipt lines are required.', 422);
         }
@@ -303,6 +316,7 @@ class CashReceiptService
 
         $receipt->fill($header);
         $receipt->save();
+        $lines = $this->subsidiaryLines->check($lines, 'credit', ((int) $receipt->contact_id) ?: null);
         $receipt->lines()->delete();
         $receipt->lines()->createMany(array_map(fn ($ln) => array_merge($ln, ['line_order' => (int) ($ln['line_order'] ?? 1)]), $lines));
 
@@ -353,6 +367,9 @@ class CashReceiptService
                 'line_order' => $order++,
                 'department_id' => $ln->department_id,
                 'project_id' => $ln->project_id,
+                'contact_id' => $ln->contact_id ?? $receipt->contact_id,
+                'vendor_bill_id' => $ln->vendor_bill_id,
+                'sales_invoice_id' => $ln->sales_invoice_id,
             ];
         }
 

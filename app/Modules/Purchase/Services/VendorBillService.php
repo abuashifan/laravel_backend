@@ -2,6 +2,7 @@
 
 namespace App\Modules\Purchase\Services;
 
+use App\Modules\Accounting\Support\SubsidiaryLines;
 use App\Modules\Inventory\Services\InventoryPurchaseIntegrationService;
 use App\Modules\Journal\Models\JournalEntry;
 use App\Modules\MasterData\Models\AccountMapping;
@@ -81,7 +82,7 @@ class VendorBillService
      */
     public function list(array $filters = []): LengthAwarePaginator|Collection
     {
-        $query = VendorBill::query()->with('vendor', 'paymentTerm');
+        $query = VendorBill::query()->where('from_journal', false)->with('vendor', 'paymentTerm');
 
         if (! empty($filters['vendor_id'])) {
             $query->where('vendor_id', (int) $filters['vendor_id']);
@@ -163,6 +164,8 @@ class VendorBillService
      */
     public function update(VendorBill $bill, array $data): VendorBill
     {
+        SubsidiaryLines::assertOwnDocument($bill);
+
         return DocumentLock::run($bill, function () use ($bill, $data): VendorBill {
             return $this->withDocumentHistory($bill, fn (): VendorBill => $this->applyUpdate($bill, $data));
         });
@@ -205,6 +208,8 @@ class VendorBillService
      */
     public function delete(VendorBill $bill, ?string $reason = null): void
     {
+        SubsidiaryLines::assertOwnDocument($bill);
+
         DocumentLock::run($bill, function () use ($bill, $reason): void {
             $this->changePolicy()->assertDocumentChange(
                 TransactionPolicyService::CHANGE_DELETE,
@@ -273,6 +278,7 @@ class VendorBillService
             $deps->documents('retur pembelian', $returns),
             $deps->documents('alokasi deposit vendor', $manualDeposits),
             $capitalized,
+            SubsidiaryLines::settlementNumbers('vendor_bill_id', [(int) $bill->id]),
         );
     }
 
@@ -419,6 +425,8 @@ class VendorBillService
 
     public function approve(VendorBill $bill): VendorBill
     {
+        SubsidiaryLines::assertOwnDocument($bill);
+
         return DocumentLock::run($bill, function () use ($bill): VendorBill {
             if ($bill->status !== 'draft') {
                 throw ApiException::make('INVALID_VENDOR_BILL_STATUS', 'Invalid vendor bill status transition.', 422);
@@ -436,6 +444,8 @@ class VendorBillService
 
     public function post(VendorBill $bill, ?float $appliedVendorDepositAmount = null): VendorBill
     {
+        SubsidiaryLines::assertOwnDocument($bill);
+
         return DocumentLock::run($bill, function () use ($bill, $appliedVendorDepositAmount): VendorBill {
             if (! in_array($bill->status, ['draft', 'approved'], true)) {
                 throw ApiException::make('INVALID_VENDOR_BILL_STATUS', 'Vendor bill cannot be posted from current status.', 422);
@@ -482,6 +492,8 @@ class VendorBillService
 
     public function void(VendorBill $bill, ?string $reason = null): VendorBill
     {
+        SubsidiaryLines::assertOwnDocument($bill);
+
         return DocumentLock::run($bill, function () use ($bill, $reason): VendorBill {
             if ($bill->status === 'void') {
                 throw ApiException::make('VENDOR_BILL_ALREADY_VOID', 'Vendor bill already void.', 422);

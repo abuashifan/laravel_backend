@@ -26,7 +26,7 @@ class VendorBillController extends Controller
 
     public function adjacent(Request $request): JsonResponse
     {
-        return $this->adjacentResponse(VendorBill::query(), $request, 'bill_number');
+        return $this->adjacentResponse(VendorBill::query()->where('from_journal', false), $request, 'bill_number');
     }
 
     public function index(Request $request): JsonResponse

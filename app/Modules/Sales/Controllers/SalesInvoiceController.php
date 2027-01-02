@@ -39,7 +39,7 @@ class SalesInvoiceController extends Controller
 
     public function adjacent(Request $request): JsonResponse
     {
-        return $this->adjacentResponse(SalesInvoice::query(), $request, 'invoice_number');
+        return $this->adjacentResponse(SalesInvoice::query()->where('from_journal', false), $request, 'invoice_number');
     }
 
     public function index(Request $request): JsonResponse
@@ -235,7 +235,7 @@ class SalesInvoiceController extends Controller
      */
     public function exportExcel(Request $request, ExcelExportService $excel): StreamedResponse
     {
-        $query = SalesInvoice::query()->with('customer')->orderBy('invoice_date', 'desc');
+        $query = SalesInvoice::query()->where('from_journal', false)->with('customer')->orderBy('invoice_date', 'desc');
 
         // Terapkan filter yang sama dengan daftar.
         if ($request->has('status')) {

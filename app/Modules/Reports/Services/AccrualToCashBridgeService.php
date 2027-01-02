@@ -2,6 +2,7 @@
 
 namespace App\Modules\Reports\Services;
 
+use App\Modules\Accounting\Support\ControlAccounts;
 use App\Modules\MasterData\Models\AccountMapping;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
@@ -73,11 +74,15 @@ class AccrualToCashBridgeService extends CashFlowDirectService
         $rows = $this->cashBasis->totalsByRow($start, $end);
         $otherCash = $rows['other_income'];
 
-        $fromInvoices = $billed - $arChange - $settlementDiscount - $withheld - $depositUsed;
+        // Piutang dari baris Jurnal Umum dan dokumen kas. Bagian yang diterima tunai tetap kas dari faktur.
+        $journalCash = $this->cashBasis->invoiceCashViaJournals($start, $end);
+        $journalReceivable = $this->net($start, $end, $arIds, ControlAccounts::USER_SOURCES, 'debit') + $journalCash;
+
+        $fromInvoices = $billed + $journalReceivable - $arChange - $settlementDiscount - $withheld - $depositUsed;
         $total = $fromInvoices + $depositNet + $otherCash;
 
         // Cek independen ke kas: mutasi akun kas dari sumber yang sama.
-        $actualCash = $this->net($start, $end, $cashIds, ['sales_receipt', 'sales_return_refund', 'customer_deposit'], 'debit') + $otherCash;
+        $actualCash = $this->net($start, $end, $cashIds, ['sales_receipt', 'sales_return_refund', 'customer_deposit'], 'debit') + $journalCash + $otherCash;
         $difference = $actualCash - $total;
 
         $lines = [
@@ -87,6 +92,7 @@ class AccrualToCashBridgeService extends CashFlowDirectService
             $this->line('invoice_revenue', 'Pendapatan penjualan bersih dari faktur dan retur', $revenueFromInvoices, 'subtotal'),
             $this->line('tax', 'Ditambah: PPN dan pungutan lain pada faktur', $billed - $revenueFromInvoices),
             $this->line('billed', 'Tagihan bersih (faktur dikurangi retur)', $billed, 'subtotal'),
+            ...(abs($journalReceivable) < 0.005 ? [] : [$this->line('journal_receivable', 'Ditambah: piutang yang dicatat lewat jurnal (bukan dari faktur, bukan kas)', $journalReceivable)]),
             $this->line('ar_increase', 'Dikurangi: kenaikan piutang usaha (faktur belum tertagih, dikurangi tagihan lama yang tertagih)', -$arChange),
             $this->line('settlement_discount', 'Dikurangi: diskon pelunasan (bukan kas)', -$settlementDiscount),
             $this->line('withheld_tax', 'Dikurangi: PPh yang dipotong pelanggan (bukan kas)', -$withheld),
