@@ -56,6 +56,8 @@ class VendorBillService
 
     protected string $listStatusColumn = 'status';
 
+    protected string $listAmountColumn = 'grand_total';
+
     protected array $listDefaultSort = ['bill_date' => 'desc', 'id' => 'desc'];
 
     protected array $listSortable = ['bill_number', 'bill_date', 'due_date', 'status', 'created_at'];

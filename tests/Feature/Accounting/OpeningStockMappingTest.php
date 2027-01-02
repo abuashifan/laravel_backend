@@ -50,6 +50,7 @@ class OpeningStockMappingTest extends JournalTestCase
     public function test_opening_stock_movement_posts_journal_with_canonical_mapping(): void
     {
         $ctx = $this->setUpTenant(role: 'warehouse');
+        $this->useDraftThenPost();
 
         [$inventory, $equity, $cogs] = $this->seedInventoryMappings();
 
@@ -100,6 +101,7 @@ class OpeningStockMappingTest extends JournalTestCase
     public function test_opening_stock_movement_fails_when_canonical_mapping_missing(): void
     {
         $ctx = $this->setUpTenant(role: 'warehouse');
+        $this->useDraftThenPost();
 
         $this->seedInventoryMappings();
 

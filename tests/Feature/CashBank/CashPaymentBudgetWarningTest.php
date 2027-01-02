@@ -7,6 +7,7 @@ use App\Modules\Budget\Models\BudgetPeriod;
 use App\Modules\Budget\Models\BudgetSubmission;
 use App\Modules\MasterData\Models\ChartOfAccount;
 use App\Modules\MasterData\Models\Department;
+use App\Shared\Models\CompanyAccountingSetting;
 use Tests\Feature\Journal\JournalTestCase;
 
 /**
@@ -88,6 +89,13 @@ class CashPaymentBudgetWarningTest extends JournalTestCase
         // WAJIB sama dengan nominal pembayaran itu sendiri — bukan dua kalinya.
         $this->assertEqualsWithDelta(1_500.0, $warnings[0]['new_total'], 0.01);
         $this->assertSame('over_budget', $warnings[0]['state']);
+
+        // Auto post: tidak ada langkah Post, jadi peringatannya ikut di jawaban simpan.
+        CompanyAccountingSetting::query()->where('company_id', $ctx['company']->id)
+            ->update(['transaction_workflow_mode' => 'simple_auto_post', 'auto_post_transactions' => true, 'approval_enabled' => false]);
+        $saved = $this->postJson('/api/cash-bank/cash-payments', $payload, $ctx['headers'])->assertCreated()->assertJsonPath('data.status', 'posted');
+        $this->assertCount(1, $saved->json('meta.warnings'));
+        $this->assertEqualsWithDelta(3_000.0, $saved->json('meta.warnings.0.new_total'), 0.01);
     }
 
     public function test_posting_a_cash_payment_within_budget_returns_no_warning(): void

@@ -4,9 +4,12 @@ namespace Tests\Feature\Purchase;
 
 use App\Modules\Inventory\Models\StockMovement;
 use App\Modules\MasterData\Models\Product;
+use App\Modules\MasterData\Models\Unit;
+use App\Modules\MasterData\Models\Warehouse;
 use App\Modules\Purchase\Models\GoodsReceipt;
 use App\Modules\Purchase\Models\PurchaseOrder;
 use App\Modules\Purchase\Models\PurchaseOrderLine;
+use App\Shared\Models\CompanyAccountingSetting;
 use Illuminate\Support\Facades\DB;
 
 class GoodsReceiptTest extends PurchaseTestCase
@@ -32,6 +35,46 @@ class GoodsReceiptTest extends PurchaseTestCase
             ->assertStatus(201)
             ->assertJsonPath('data.purchase_order_id', $order['id'])
             ->assertJsonPath('data.lines.0.purchase_order_line_id', $order['lines'][0]['id']);
+    }
+
+    public function test_simple_auto_post_without_approval_receives_on_create(): void
+    {
+        $ctx = $this->setUpTenant();
+        $order = $this->createOrder($ctx);
+        $line = ['purchase_order_line_id' => $order['lines'][0]['id'], 'description' => 'Goods', 'quantity' => 1];
+        $path = '/api/purchase/goods-receipts/from-purchase-order/'.$order['id'];
+        $mode = ['transaction_workflow_mode' => 'simple_auto_post', 'auto_post_transactions' => true];
+
+        CompanyAccountingSetting::query()->where('company_id', $ctx['company']->id)->update($mode + ['approval_enabled' => true]);
+        $draft = $this->postJson($path, ['lines' => [$line]], $ctx['headers'])->assertCreated()->assertJsonPath('data.status', 'draft')->json('data.id');
+        $this->deleteJson('/api/purchase/goods-receipts/'.$draft, [], $ctx['headers'])->assertOk();
+
+        CompanyAccountingSetting::query()->where('company_id', $ctx['company']->id)->update(['approval_enabled' => false]);
+        $this->postJson($path, ['lines' => [$line]], $ctx['headers'])->assertCreated()->assertJsonPath('data.status', 'received');
+        $this->assertSame(1.0, (float) PurchaseOrderLine::query()->find($order['lines'][0]['id'])->received_quantity);
+        $this->assertSame('partially_received', PurchaseOrder::query()->find($order['id'])->status);
+    }
+
+    public function test_receipt_from_order_needs_a_warehouse_and_uses_the_chosen_one(): void
+    {
+        $ctx = $this->setUpTenant();
+        $unit = Unit::query()->create(['code' => 'GPC', 'name' => 'Pcs gula', 'is_active' => true]);
+        $product = Product::query()->create(['product_code' => 'AP-1', 'product_name' => 'Gula', 'product_type' => 'goods', 'is_stock_item' => true, 'unit_id' => $unit->id, 'is_active' => true]);
+        $lines = ['is_taxable' => false, 'lines' => [['product_id' => $product->id, 'description' => 'Gula', 'quantity' => 2, 'unit_price' => 1000, 'warehouse_id' => null]]];
+        Warehouse::query()->update(['is_default' => false]);
+        $order = $this->postJson('/api/purchase/orders', $this->purchaseOrderPayload($lines), $ctx['headers'])->assertCreated()->json('data.id');
+        $path = '/api/purchase/goods-receipts/from-purchase-order/'.$order;
+
+        $this->postJson($path, [], $ctx['headers'])->assertUnprocessable()->assertJsonPath('code', 'WAREHOUSE_REQUIRED');
+        $this->assertDatabaseCount('goods_receipts', 0, 'tenant');
+
+        // Gudang yang dipilih menang atas gudang default yang tercatat di baris pesanan.
+        $default = Warehouse::query()->create(['code' => 'GW1', 'name' => 'Utama', 'is_default' => true, 'is_active' => true]);
+        $chosen = Warehouse::query()->create(['code' => 'GW2', 'name' => 'Cabang', 'is_default' => false, 'is_active' => true]);
+        $order = $this->postJson('/api/purchase/orders', $this->purchaseOrderPayload($lines), $ctx['headers'])->assertCreated()
+            ->assertJsonPath('data.lines.0.warehouse_id', $default->id)->json('data.id');
+        $this->postJson('/api/purchase/goods-receipts/from-purchase-order/'.$order, ['warehouse_id' => $chosen->id], $ctx['headers'])->assertCreated()
+            ->assertJsonPath('data.warehouse_id', $chosen->id)->assertJsonPath('data.lines.0.warehouse_id', $chosen->id);
     }
 
     public function test_partial_receipt_works_and_updates_purchase_order_status(): void

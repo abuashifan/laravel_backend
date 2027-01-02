@@ -4,6 +4,7 @@ namespace Tests\Feature\Workspace;
 
 use App\Modules\Journal\Models\JournalEntry;
 use App\Modules\MasterData\Models\ChartOfAccount;
+use App\Shared\Models\CompanyAccountingSetting;
 use Illuminate\Support\Facades\DB;
 use Tests\Feature\Journal\JournalTestCase;
 
@@ -19,7 +20,7 @@ class WorkspaceTrancheTest extends JournalTestCase
 
     public function test_advance_settlement_partial_tranches_and_closing_release_the_unused_commitment(): void
     {
-        $tenant = $this->setUpTenant();
+        $tenant = $this->setUpTenant(accountingSettingOverrides: ['transaction_workflow_mode' => 'draft_then_post', 'auto_post_transactions' => false]);
         $this->setUpProductTenant($tenant['company'], 'workspace', 'workspace_pilot');
         $headers = $tenant['headers'];
         $cash = $tenant['accounts']['debit'];
@@ -100,6 +101,32 @@ class WorkspaceTrancheTest extends JournalTestCase
         $this->postJson(self::QUEUE."/$id/tranches", $this->trancheBody('direct', $cash, [$tr => '100000']), $headers)
             ->assertConflict()->assertJsonPath('code', 'WORKSPACE_ACTIVITY_CLOSED');
         $this->postJson("$base/settlement/cancel", ['note' => 'Terlambat'], $headers)->assertConflict();
+    }
+
+    public function test_auto_post_company_posts_the_cash_payment_when_qc_is_approved(): void
+    {
+        $tenant = $this->setUpTenant();
+        $this->setUpProductTenant($tenant['company'], 'workspace', 'workspace_pilot');
+        CompanyAccountingSetting::query()->where('company_id', $tenant['company']->id)
+            ->update(['transaction_workflow_mode' => 'simple_auto_post', 'auto_post_transactions' => true, 'approval_enabled' => false]);
+        $headers = $tenant['headers'];
+        $advanceAccount = $this->account('1150', 'Uang Muka Kegiatan', 'asset');
+        [, , $document] = $this->approvedActivity($headers, ['TR' => '1000000'], ['TR' => '1000000']);
+        $id = $this->getJson(self::BUDGET."/requests/$document", $headers)->json('data.accounting.id');
+        $line = $this->getJson(self::QUEUE.'/'.$id, $headers)->json('data.source_lines.0.id');
+        $base = self::QUEUE."/$id/tranches/".$this->tranche($headers, $id, 'advance', $tenant['accounts']['debit'], [$line => '1000000']);
+
+        $payment = $this->postJson("$base/qc/approve", ['advance_account_id' => $advanceAccount], $headers)->assertOk()
+            ->assertJsonPath('data.tranches.0.state', 'awaiting_settlement')->json('data.tranches.0.cash_payment.id');
+        $this->assertSame(1, JournalEntry::query()->where('source_type', 'cash_payment')->where('source_id', $payment)->where('status', 'posted')->count());
+
+        // Koreksi: kas keluarnya dibatalkan dulu, baru QC bisa dibuka lagi dan disetujui ulang.
+        $this->postJson("$base/qc/reopen", ['note' => 'Salah akun'], $headers)->assertConflict()->assertJsonPath('code', 'WORKSPACE_QC_CANNOT_REOPEN');
+        $this->patchJson("/api/cash-bank/cash-payments/$payment/void", ['reason' => 'Salah akun'], $headers)->assertOk();
+        $this->postJson("$base/qc/reopen", ['note' => 'Salah akun'], $headers)->assertOk()->assertJsonPath('data.tranches.0.state', 'awaiting_qc');
+        $this->postJson("$base/qc/approve", ['advance_account_id' => $advanceAccount], $headers)->assertOk()
+            ->assertJsonPath('data.tranches.0.state', 'awaiting_settlement');
+        $this->assertSame(1, JournalEntry::query()->where('source_type', 'cash_payment')->where('status', 'posted')->count());
     }
 
     public function test_phase_three_disbursement_rows_become_the_first_tranche(): void

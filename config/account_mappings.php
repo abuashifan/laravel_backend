@@ -64,6 +64,20 @@ return [
             'settings_section' => 'Akun Standar Barang',
             'settings_order' => 120,
         ],
+        // Tidak tampil di Pengaturan: faktur memakai akun di barang jasanya, bukan
+        // pemetaan ini. Gunanya untuk mengisi akun barang jasa bawaan dan supaya
+        // aplikasi lain bisa menemukan akunnya lewat API. Sengaja tanpa kode
+        // default karena 4130 di template Agen Gas adalah Pendapatan Jasa Antar.
+        'sales.shipping_revenue' => [
+            'module' => 'sales',
+            'label' => 'Pendapatan Ongkos Kirim',
+            'required' => false,
+            'account_types' => ['revenue'],
+            'description' => 'Akun pendapatan untuk ongkos kirim yang ditagih ke pembeli.',
+            'default_account_codes' => [],
+            'default_account_keywords' => ['pendapatan ongkos kirim', 'pendapatan ongkir', 'ongkos kirim', 'ongkir'],
+            'visible_in_settings' => false,
+        ],
         'sales.tax_output' => [
             'module' => 'sales',
             'label' => 'PPN Keluaran',

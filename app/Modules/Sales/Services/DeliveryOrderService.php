@@ -95,11 +95,14 @@ class DeliveryOrderService
         $autoDeliver = $this->shouldSkipDraftApprovalOnCreate();
 
         return DB::connection('tenant')->transaction(function () use ($company, $data, $autoDeliver) {
+            $lines = $this->normalizeDeliveryLines((array) $data['lines'], $data['warehouse_id'] ?? null);
+            $this->validateStockWarehousesForSalesLines($lines);
             $deliveryOrder = DeliveryOrder::query()->create(array_merge($this->guardedForHeader($data), [
+                'warehouse_id' => $data['warehouse_id'] ?? $this->sharedWarehouseId($lines),
                 'delivery_number' => $this->documentNumberService->generate($company, DocumentType::DELIVERY_ORDER, (string) $data['delivery_date']),
                 'status' => 'draft', 'created_by' => auth()->id(), 'updated_by' => auth()->id(),
             ]));
-            $deliveryOrder->lines()->createMany($this->normalizeDeliveryLines((array) $data['lines'], $data['warehouse_id'] ?? null));
+            $deliveryOrder->lines()->createMany($lines);
             $deliveryOrder = $deliveryOrder->refresh()->load('lines', 'customer', 'salesOrder');
 
             return $autoDeliver ? $this->deliver($deliveryOrder) : $deliveryOrder;
@@ -116,8 +119,10 @@ class DeliveryOrderService
         return DB::connection('tenant')->transaction(function () use ($deliveryOrder, $data) {
             $deliveryOrder->fill(array_merge($this->guardedForHeader($data), ['updated_by' => auth()->id(), 'revision_no' => (int) $deliveryOrder->revision_no + 1]))->save();
             if (isset($data['lines'])) {
+                $lines = $this->normalizeDeliveryLines((array) $data['lines'], $data['warehouse_id'] ?? $deliveryOrder->warehouse_id);
+                $this->validateStockWarehousesForSalesLines($lines);
                 $deliveryOrder->lines()->delete();
-                $deliveryOrder->lines()->createMany($this->normalizeDeliveryLines((array) $data['lines'], $data['warehouse_id'] ?? $deliveryOrder->warehouse_id));
+                $deliveryOrder->lines()->createMany($lines);
             }
 
             return $deliveryOrder->refresh()->load('lines', 'customer', 'salesOrder');
@@ -132,7 +137,7 @@ class DeliveryOrderService
             $requestedLines = (array) ($overrides['lines'] ?? []);
             $requested = collect($requestedLines)->keyBy(fn (array $line) => (string) ($line['sales_order_line_id'] ?? $line['source_line_id'] ?? ''));
             $billed = OrderMovementGuard::directlyBilled(OrderMovementGuard::SALES, $salesOrder->lines->modelKeys());
-            $lines = $salesOrder->lines->map(function ($line) use ($requested, $requestedLines, $billed): ?array {
+            $lines = $salesOrder->lines->map(function ($line) use ($requested, $requestedLines, $billed, $overrides): ?array {
                 $remaining = max(0, (float) $line->quantity - (float) $line->delivered_quantity - ($billed[$line->id] ?? 0.0));
                 if ($remaining <= 0 || ($requestedLines !== [] && ! $requested->has((string) $line->id))) {
                     return null;
@@ -142,7 +147,7 @@ class DeliveryOrderService
                     throw ApiException::make('DELIVERY_QUANTITY_EXCEEDS_REMAINING', 'Jumlah yang dikirim melebihi sisa pesanan penjualan. Tulis kelebihannya di baris baru.', 422);
                 }
 
-                return ['sales_order_line_id' => $line->id, 'product_id' => $line->product_id, 'product_code' => $line->product_code, 'description' => $line->description, 'quantity' => $quantity, 'unit_id' => $line->unit_id, 'warehouse_id' => $line->warehouse_id, 'department_id' => $line->department_id, 'project_id' => $line->project_id, 'source_line_type' => 'sales_order_line', 'source_line_id' => $line->id, 'sort_order' => $line->sort_order];
+                return ['sales_order_line_id' => $line->id, 'product_id' => $line->product_id, 'product_code' => $line->product_code, 'description' => $line->description, 'quantity' => $quantity, 'unit_id' => $line->unit_id, 'warehouse_id' => $overrides['warehouse_id'] ?? $line->warehouse_id, 'department_id' => $line->department_id, 'project_id' => $line->project_id, 'source_line_type' => 'sales_order_line', 'source_line_id' => $line->id, 'sort_order' => $line->sort_order];
             })->filter()->values()->toArray();
             if ($lines === []) {
                 throw $billed !== []
@@ -428,5 +433,17 @@ class DeliveryOrderService
         if (in_array($status, ['cancelled', 'void', 'closed'], true)) {
             throw ApiException::make('SOURCE_NOT_CONVERTIBLE', ucfirst($source).' is not available for conversion.', 422);
         }
+    }
+
+    /**
+     * Gudang header bila semua barang masuk satu gudang, supaya form menampilkan gudang yang dipakai.
+     *
+     * @param  array<int, array<string, mixed>>  $lines
+     */
+    private function sharedWarehouseId(array $lines): ?int
+    {
+        $ids = array_values(array_unique(array_filter(array_column($lines, 'warehouse_id'))));
+
+        return count($ids) === 1 ? (int) $ids[0] : null;
     }
 }

@@ -4,6 +4,7 @@ namespace App\Modules\CashBank\Services;
 
 use App\Modules\CashBank\Models\CashReceipt;
 use App\Modules\Journal\Models\JournalEntry;
+use App\Modules\Settings\Support\AutoPostsOnCreate;
 use App\Shared\Api\AppliesListQuery;
 use App\Shared\Api\AttachesCreatorNames;
 use App\Shared\Audit\AuditLogService;
@@ -13,6 +14,7 @@ use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
 use App\Shared\TransactionLifecycle\DocumentLock;
+use App\Shared\TransactionLifecycle\ExternalReferenceCheck;
 use App\Shared\TransactionLifecycle\TracksDocumentHistory;
 use App\Shared\TransactionLifecycle\TransactionDateGuardService;
 use App\Shared\TransactionLifecycle\TransactionDependents;
@@ -27,6 +29,7 @@ class CashReceiptService
 {
     use AppliesListQuery;
     use AttachesCreatorNames;
+    use AutoPostsOnCreate;
     use ChangesTransactionDocuments;
     use TracksDocumentHistory;
 
@@ -35,13 +38,15 @@ class CashReceiptService
      * `cash_receipts` -- yang ada `notes`. Dipakai `notes` karena itu yang
      * dimaksud ("nomor + keterangan"), simetris dengan `bank_transfers`.
      */
-    protected array $listSearchable = ['receipt_number', 'notes'];
+    protected array $listSearchable = ['receipt_number', 'external_reference', 'notes'];
 
     protected array $listSearchableRelations = [];
 
     protected string $listDateColumn = 'receipt_date';
 
     protected string $listStatusColumn = 'status';
+
+    protected string $listAmountColumn = 'amount';
 
     protected array $listDefaultSort = ['receipt_date' => 'desc', 'id' => 'desc'];
 
@@ -83,12 +88,15 @@ class CashReceiptService
         return CashReceipt::query()->with('lines.account', 'contact', 'cashBankAccount')->findOrFail($id);
     }
 
+    /** Langsung terposting bila perusahaan memakai auto post; lihat catatan di CashPaymentService::create(). */
     public function create(array $data): CashReceipt
     {
         $company = $this->tenantContext->company();
         if (! $company) {
             throw ApiException::make('COMPANY_NOT_FOUND', 'Company context not resolved.', 422);
         }
+
+        $data = ExternalReferenceCheck::apply($data, new CashReceipt, 'receipt_number', 'receipt_date');
 
         $cashAccountId = (int) $data['cash_bank_account_id'];
         if (! $this->cashBankAccountService->isCashBankAccount($cashAccountId)) {
@@ -131,8 +139,9 @@ class CashReceiptService
                     'line_order' => (int) ($ln['line_order'] ?? 1),
                 ]);
             }, $lines));
+            $receipt = $receipt->refresh()->load('lines', 'contact', 'cashBankAccount');
 
-            return $receipt->refresh()->load('lines', 'contact', 'cashBankAccount');
+            return $this->shouldAutoPostOnCreate() ? $this->post($receipt) : $receipt;
         });
     }
 
@@ -199,6 +208,8 @@ class CashReceiptService
 
     private function applyUpdate(CashReceipt $receipt, array $data): CashReceipt
     {
+        $data = ExternalReferenceCheck::apply($data, $receipt, 'receipt_number', 'receipt_date');
+
         $this->changePolicy()->assertDocumentChange(
             TransactionPolicyService::CHANGE_EDIT,
             TransactionModule::CASH_BANK,

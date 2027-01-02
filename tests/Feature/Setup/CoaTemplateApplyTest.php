@@ -8,6 +8,7 @@ use App\Modules\Journal\Models\JournalEntry;
 use App\Modules\Journal\Models\JournalEntryLine;
 use App\Modules\MasterData\Models\AccountMapping;
 use App\Modules\MasterData\Models\ChartOfAccount;
+use App\Modules\MasterData\Models\Product;
 use App\Modules\MasterData\Models\Unit;
 use App\Modules\MasterData\Models\Warehouse;
 use App\Modules\Settings\Models\Tax;
@@ -372,5 +373,42 @@ class CoaTemplateApplyTest extends JournalTestCase
 
         $this->assertSame(['GD-A'], Warehouse::query()->pluck('code')->all());
         $this->assertSame(['KG'], Unit::query()->pluck('code')->all());
+    }
+
+    public function test_trading_template_gives_shipping_item_linked_to_its_revenue_account(): void
+    {
+        $ctx = $this->setUpTenant(role: 'owner');
+        $accountId = fn (string $code): int => (int) ChartOfAccount::query()->where('account_code', $code)->value('id');
+
+        $this->applyTemplate('trading', $ctx['headers']);
+
+        $item = Product::query()->where('product_code', 'ONGKIR')->sole();
+        $this->assertSame(['service', false, true], [$item->product_type, (bool) $item->is_stock_item, (bool) $item->is_active]);
+        $this->assertSame($accountId('4130'), (int) $item->sales_account_id);
+        $this->assertSame($accountId('4130'), (int) AccountMapping::query()->where('mapping_key', 'sales.shipping_revenue')->value('account_id'));
+        $this->assertSame($accountId('4100'), (int) AccountMapping::query()->where('mapping_key', 'sales.revenue')->value('account_id'));
+
+        // Pindah ke agen gas: barangnya dinonaktifkan dan 4130 Pendapatan Jasa Antar tidak diambil alih.
+        $this->applyTemplate('gas_agent', $ctx['headers'], replace: true);
+        $this->assertFalse((bool) $item->refresh()->is_active);
+        $this->assertNull(AccountMapping::query()->where('mapping_key', 'sales.shipping_revenue')->value('account_id'));
+
+        $this->applyTemplate('trading', $ctx['headers'], replace: true);
+        $this->assertTrue((bool) $item->refresh()->is_active);
+        $this->assertSame($accountId('4130'), (int) $item->sales_account_id);
+        $this->assertSame(1, Product::query()->count());
+    }
+
+    public function test_shipping_item_is_not_added_to_gas_agent_and_leaves_own_item_alone(): void
+    {
+        $ctx = $this->setUpTenant(role: 'owner');
+
+        $this->applyTemplate('gas_agent', $ctx['headers']);
+        $this->assertSame(0, Product::query()->count());
+
+        $own = Product::query()->create(['product_code' => 'ONGKIR', 'product_name' => 'Ongkir Kami', 'product_type' => 'service', 'is_active' => true]);
+        $this->applyTemplate('trading', $ctx['headers'], replace: true);
+        $this->assertSame('Ongkir Kami', Product::query()->sole()->product_name);
+        $this->assertNull($own->refresh()->sales_account_id);
     }
 }

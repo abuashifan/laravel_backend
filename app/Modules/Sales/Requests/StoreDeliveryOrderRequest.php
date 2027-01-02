@@ -2,10 +2,13 @@
 
 namespace App\Modules\Sales\Requests;
 
+use App\Modules\MasterData\Support\RequiresWarehouseForStockLines;
 use Illuminate\Foundation\Http\FormRequest;
 
 class StoreDeliveryOrderRequest extends FormRequest
 {
+    use RequiresWarehouseForStockLines;
+
     public function authorize(): bool
     {
         return true;

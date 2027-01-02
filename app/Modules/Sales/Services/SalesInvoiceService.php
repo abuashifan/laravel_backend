@@ -28,6 +28,7 @@ use App\Shared\SourceDocument\OrderMovementGuard;
 use App\Shared\SourceDocument\SourceLineLinks;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\DocumentLock;
+use App\Shared\TransactionLifecycle\ExternalReferenceCheck;
 use App\Shared\TransactionLifecycle\PaymentTermDueDateService;
 use App\Shared\TransactionLifecycle\TracksDocumentHistory;
 use App\Shared\TransactionLifecycle\TransactionDateGuardService;
@@ -47,13 +48,15 @@ class SalesInvoiceService
     use TracksDocumentHistory;
 
     /** `notes` ikut dicari (AR); `internal_notes` sengaja tidak -- lihat phase-2-sales.md. */
-    protected array $listSearchable = ['invoice_number', 'notes'];
+    protected array $listSearchable = ['invoice_number', 'external_reference', 'notes'];
 
     protected array $listSearchableRelations = ['customer' => ['name', 'contact_code']];
 
     protected string $listDateColumn = 'invoice_date';
 
     protected string $listStatusColumn = 'status';
+
+    protected string $listAmountColumn = 'grand_total';
 
     protected array $listDefaultSort = ['invoice_date' => 'desc', 'id' => 'desc'];
 
@@ -104,6 +107,7 @@ class SalesInvoiceService
         }
 
         $this->ensureCustomerExists((int) $data['customer_id']);
+        $data = ExternalReferenceCheck::apply($data, new SalesInvoice, 'invoice_number', 'invoice_date', 'customer_id');
         app(BusinessReferenceValidator::class)->paymentTerm(isset($data['payment_term_id']) ? (int) $data['payment_term_id'] : null);
         $data = $this->paymentTermDueDateService->apply($data, 'invoice_date', (int) $data['customer_id']);
         OrderMovementGuard::assertCanBillFromOrder(OrderMovementGuard::SALES, $data);
@@ -167,6 +171,7 @@ class SalesInvoiceService
 
     private function applyUpdate(SalesInvoice $invoice, array $data): SalesInvoice
     {
+        $data = ExternalReferenceCheck::apply($data, $invoice, 'invoice_number', 'invoice_date', 'customer_id');
         // Nomor kosong berarti tidak diubah; nomor lama dipertahankan.
         if (trim((string) ($data['invoice_number'] ?? '')) === '') {
             unset($data['invoice_number']);

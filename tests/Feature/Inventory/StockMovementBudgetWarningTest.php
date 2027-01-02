@@ -34,6 +34,7 @@ class StockMovementBudgetWarningTest extends JournalTestCase
     private function bootInventory(): void
     {
         $this->ctx = $this->setUpTenant(role: 'warehouse');
+        $this->useDraftThenPost();
 
         $inventory = ChartOfAccount::query()->create(['account_code' => '1400', 'account_name' => 'Inventory', 'account_type' => 'asset', 'normal_balance' => 'debit', 'is_cash_bank' => false, 'is_active' => true]);
         $this->cogs = ChartOfAccount::query()->create(['account_code' => '5100', 'account_name' => 'COGS', 'account_type' => 'expense', 'normal_balance' => 'debit', 'is_cash_bank' => false, 'is_active' => true]);

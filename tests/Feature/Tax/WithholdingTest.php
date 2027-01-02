@@ -11,6 +11,7 @@ use App\Modules\Tax\Models\TaxProfile;
 use App\Modules\Tax\Models\TaxRule;
 use App\Modules\Tax\Models\TaxWithholding;
 use App\Shared\Models\Company;
+use App\Shared\Models\CompanyAccountingSetting;
 use Illuminate\Testing\TestResponse;
 use Tests\Feature\Sales\SalesTestCase;
 
@@ -81,6 +82,17 @@ class WithholdingTest extends SalesTestCase
         $other = $this->payment(10_700_000)->assertCreated()->json('data.id');
         $this->patchJson("/api/cash-bank/cash-payments/{$other}/post", [], $this->headers)->assertOk();
         $this->assertEquals(-400_000, $this->journal('cash_payment', $other)['pph23']);
+    }
+
+    public function test_auto_posted_cash_payment_records_the_slip_once(): void
+    {
+        CompanyAccountingSetting::query()->update(['transaction_workflow_mode' => 'simple_auto_post', 'auto_post_transactions' => true, 'approval_enabled' => false]);
+
+        $id = $this->payment(10_900_000)->assertCreated()->assertJsonPath('data.status', 'posted')->json('data.id');
+        $this->patchJson("/api/cash-bank/cash-payments/{$id}/post", [], $this->headers)->assertOk();
+
+        $this->assertSame(1, TaxWithholding::query()->count());
+        $this->assertEquals(-200_000, $this->journal('cash_payment', $id)['pph23']);
     }
 
     public function test_rate_follows_the_date_and_final_tax_does_not_double_without_npwp(): void

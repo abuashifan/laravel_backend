@@ -16,6 +16,7 @@ use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
 use App\Shared\TransactionLifecycle\DocumentLock;
+use App\Shared\TransactionLifecycle\ExternalReferenceCheck;
 use App\Shared\TransactionLifecycle\TracksDocumentHistory;
 use App\Shared\TransactionLifecycle\TransactionDateGuardService;
 use App\Shared\TransactionLifecycle\TransactionDependents;
@@ -35,13 +36,15 @@ class SalesReceiptService
     use HandlesSalesDocuments;
     use TracksDocumentHistory;
 
-    protected array $listSearchable = ['receipt_number'];
+    protected array $listSearchable = ['receipt_number', 'external_reference'];
 
     protected array $listSearchableRelations = ['customer' => ['name', 'contact_code']];
 
     protected string $listDateColumn = 'receipt_date';
 
     protected string $listStatusColumn = 'status';
+
+    protected string $listAmountColumn = 'amount';
 
     protected array $listDefaultSort = ['receipt_date' => 'desc', 'id' => 'desc'];
 
@@ -76,6 +79,7 @@ class SalesReceiptService
             throw ApiException::make('COMPANY_NOT_FOUND', 'Company context not resolved.', 422);
         }
         $this->ensureCustomerExists((int) $data['customer_id']);
+        $data = ExternalReferenceCheck::apply($data, new SalesReceipt, 'receipt_number', 'receipt_date', 'customer_id');
 
         return DB::connection('tenant')->transaction(function () use ($company, $data) {
             $receipt = SalesReceipt::query()->create(array_merge(Arr::except($data, ['lines']), ['receipt_number' => $this->documentNumberService->generate($company, DocumentType::SALES_RECEIPT, (string) $data['receipt_date']), 'status' => 'draft', 'created_by' => auth()->id()]));
@@ -153,6 +157,8 @@ class SalesReceiptService
 
     private function applyUpdate(SalesReceipt $receipt, array $data): SalesReceipt
     {
+        $data = ExternalReferenceCheck::apply($data, $receipt, 'receipt_number', 'receipt_date', 'customer_id');
+
         return DB::connection('tenant')->transaction(function () use ($receipt, $data) {
             $receipt = SalesReceipt::query()->lockForUpdate()->findOrFail($receipt->id);
             $this->changePolicy()->assertDocumentChange(

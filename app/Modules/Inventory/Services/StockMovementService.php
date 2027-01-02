@@ -5,6 +5,7 @@ namespace App\Modules\Inventory\Services;
 use App\Modules\Inventory\Models\StockMovement;
 use App\Modules\Journal\Models\JournalEntry;
 use App\Modules\MasterData\Models\Product;
+use App\Modules\Settings\Support\AutoPostsOnCreate;
 use App\Shared\Api\AppliesListQuery;
 use App\Shared\Audit\AuditLogService;
 use App\Shared\DocumentNumbering\DocumentNumberService;
@@ -24,6 +25,7 @@ use Illuminate\Support\Facades\DB;
 class StockMovementService
 {
     use AppliesListQuery;
+    use AutoPostsOnCreate;
     use ChangesTransactionDocuments;
     use TracksDocumentHistory;
 
@@ -97,6 +99,16 @@ class StockMovementService
     public function find(int $id): StockMovement
     {
         return StockMovement::query()->with('lines.product', 'lines.warehouse', 'journalEntry', 'reversalOf', 'reversedBy')->findOrFail($id);
+    }
+
+    /** Mutasi yang diinput pengguna: langsung terposting di perusahaan auto post, selain itu draft. */
+    public function create(array $data): StockMovement
+    {
+        return DB::connection('tenant')->transaction(function () use ($data): StockMovement {
+            $movement = $this->createDraft($data);
+
+            return $this->shouldAutoPostOnCreate() ? $this->post($movement) : $movement;
+        });
     }
 
     public function createDraft(array $data): StockMovement

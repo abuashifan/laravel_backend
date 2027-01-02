@@ -18,6 +18,7 @@ class InventoryReportTest extends JournalTestCase
     public function test_stock_balance_and_movement_and_stock_card_and_valuation_reports_work(): void
     {
         $ctx = $this->setUpTenant(role: 'warehouse');
+        $this->useDraftThenPost();
         $this->seedInventoryMappings();
 
         $unit = Unit::query()->create(['code' => 'PCS', 'name' => 'Pieces', 'precision' => 0, 'is_active' => true]);
@@ -65,6 +66,7 @@ class InventoryReportTest extends JournalTestCase
     public function test_void_excluded_unless_include_void_true(): void
     {
         $ctx = $this->setUpTenant(role: 'warehouse');
+        $this->useDraftThenPost();
         $this->seedInventoryMappings();
 
         $unit = Unit::query()->create(['code' => 'PCS', 'name' => 'Pieces', 'precision' => 0, 'is_active' => true]);
@@ -96,6 +98,7 @@ class InventoryReportTest extends JournalTestCase
     public function test_negative_stock_report_works(): void
     {
         $ctx = $this->setUpTenant(role: 'warehouse');
+        $this->useDraftThenPost();
         $this->seedInventoryMappings();
         Config::set('inventory.allow_negative_stock', true);
 

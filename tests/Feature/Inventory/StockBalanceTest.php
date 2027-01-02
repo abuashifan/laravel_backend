@@ -36,6 +36,7 @@ class StockBalanceTest extends JournalTestCase
     public function test_posted_movements_update_stock_balance_and_void_creates_reversal_effect(): void
     {
         $ctx = $this->setUpTenant(role: 'warehouse');
+        $this->useDraftThenPost();
 
         $this->seedInventoryMappings();
 
@@ -83,6 +84,7 @@ class StockBalanceTest extends JournalTestCase
     public function test_insufficient_stock_rejected_when_negative_disabled_and_allowed_when_enabled(): void
     {
         $ctx = $this->setUpTenant(role: 'warehouse');
+        $this->useDraftThenPost();
         $this->seedInventoryMappings();
 
         $unit = Unit::query()->create(['code' => 'PCS', 'name' => 'Pieces', 'precision' => 0, 'is_active' => true]);
@@ -121,6 +123,7 @@ class StockBalanceTest extends JournalTestCase
     public function test_rebuild_command_rebuilds_stock_balances_from_posted_movements(): void
     {
         $ctx = $this->setUpTenant(role: 'warehouse');
+        $this->useDraftThenPost();
         $this->seedInventoryMappings();
 
         $unit = Unit::query()->create(['code' => 'PCS', 'name' => 'Pieces', 'precision' => 0, 'is_active' => true]);

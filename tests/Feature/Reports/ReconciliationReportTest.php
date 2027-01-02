@@ -222,6 +222,7 @@ class ReconciliationReportTest extends JournalTestCase
     public function test_inventory_reconciliation_matches_posted_stock_movement_to_gl(): void
     {
         $ctx = $this->setUpTenant(role: 'owner');
+        $this->useDraftThenPost();
         $inventory = $this->account('1200', 'Inventory', 'asset', 'debit');
         $cogs = $this->account('5100', 'COGS', 'expense', 'debit');
         $equity = $this->account('3000', 'Opening Balance Equity', 'equity', 'credit');

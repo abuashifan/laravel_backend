@@ -18,6 +18,7 @@ class AverageCostValuationTest extends JournalTestCase
     public function test_moving_average_and_outgoing_valuation_and_sales_out_journal_uses_average_cost(): void
     {
         $ctx = $this->setUpTenant(role: 'warehouse');
+        $this->useDraftThenPost();
         $this->seedInventoryMappings();
 
         $unit = Unit::query()->create(['code' => 'PCS', 'name' => 'Pieces', 'precision' => 0, 'is_active' => true]);
@@ -87,6 +88,7 @@ class AverageCostValuationTest extends JournalTestCase
     public function test_valuation_excludes_draft_and_void_movements_via_reversal(): void
     {
         $ctx = $this->setUpTenant(role: 'warehouse');
+        $this->useDraftThenPost();
         $this->seedInventoryMappings();
 
         $unit = Unit::query()->create(['code' => 'PCS', 'name' => 'Pieces', 'precision' => 0, 'is_active' => true]);

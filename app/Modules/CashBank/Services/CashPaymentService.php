@@ -4,6 +4,7 @@ namespace App\Modules\CashBank\Services;
 
 use App\Modules\CashBank\Models\CashPayment;
 use App\Modules\Journal\Models\JournalEntry;
+use App\Modules\Settings\Support\AutoPostsOnCreate;
 use App\Modules\Tax\Models\TaxWithholding;
 use App\Modules\Tax\Services\WithholdingService;
 use App\Shared\Api\AppliesListQuery;
@@ -15,6 +16,7 @@ use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
 use App\Shared\TransactionLifecycle\DocumentLock;
+use App\Shared\TransactionLifecycle\ExternalReferenceCheck;
 use App\Shared\TransactionLifecycle\TracksDocumentHistory;
 use App\Shared\TransactionLifecycle\TransactionDateGuardService;
 use App\Shared\TransactionLifecycle\TransactionDependents;
@@ -29,17 +31,20 @@ class CashPaymentService
 {
     use AppliesListQuery;
     use AttachesCreatorNames;
+    use AutoPostsOnCreate;
     use ChangesTransactionDocuments;
     use TracksDocumentHistory;
 
     /** `notes`, bukan `description` -- lihat catatan di CashReceiptService. */
-    protected array $listSearchable = ['payment_number', 'notes'];
+    protected array $listSearchable = ['payment_number', 'external_reference', 'notes'];
 
     protected array $listSearchableRelations = [];
 
     protected string $listDateColumn = 'payment_date';
 
     protected string $listStatusColumn = 'status';
+
+    protected string $listAmountColumn = 'amount';
 
     protected array $listDefaultSort = ['payment_date' => 'desc', 'id' => 'desc'];
 
@@ -79,12 +84,19 @@ class CashPaymentService
             ->withExists('workspaceDisbursement')->findOrFail($id);
     }
 
+    /**
+     * Langsung terposting bila perusahaan memakai auto post. Posting berjalan di
+     * dalam transaksi pembuatan, jadi kalau ditolak (mis. bulan terkunci) tidak ada
+     * draft yang tertinggal. Dipakai juga oleh Pencairan Workspace saat QC disetujui.
+     */
     public function create(array $data): CashPayment
     {
         $company = $this->tenantContext->company();
         if (! $company) {
             throw ApiException::make('COMPANY_NOT_FOUND', 'Company context not resolved.', 422);
         }
+
+        $data = ExternalReferenceCheck::apply($data, new CashPayment, 'payment_number', 'payment_date');
 
         $cashAccountId = (int) $data['cash_bank_account_id'];
         if (! $this->cashBankAccountService->isCashBankAccount($cashAccountId)) {
@@ -108,8 +120,9 @@ class CashPaymentService
                     'line_order' => (int) ($ln['line_order'] ?? 1),
                 ]);
             }, $lines));
+            $payment = $payment->refresh()->load('lines', 'contact', 'cashBankAccount');
 
-            return $payment->refresh()->load('lines', 'contact', 'cashBankAccount');
+            return $this->shouldAutoPostOnCreate() ? $this->post($payment) : $payment;
         });
     }
 
@@ -193,6 +206,8 @@ class CashPaymentService
 
     private function applyUpdate(CashPayment $payment, array $data): CashPayment
     {
+        $data = ExternalReferenceCheck::apply($data, $payment, 'payment_number', 'payment_date');
+
         $this->changePolicy()->assertDocumentChange(
             TransactionPolicyService::CHANGE_EDIT,
             TransactionModule::CASH_BANK,

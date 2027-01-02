@@ -43,6 +43,8 @@ class VendorPaymentService
 
     protected string $listStatusColumn = 'status';
 
+    protected string $listAmountColumn = 'amount';
+
     protected array $listDefaultSort = ['payment_date' => 'desc', 'id' => 'desc'];
 
     protected array $listSortable = ['payment_number', 'payment_date', 'status', 'created_at'];

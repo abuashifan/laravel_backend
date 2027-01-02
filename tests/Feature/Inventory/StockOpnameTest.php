@@ -209,6 +209,7 @@ class StockOpnameTest extends JournalTestCase
     public function test_create_generate_count_finalize_void_flow(): void
     {
         $ctx = $this->setUpTenant(role: 'warehouse');
+        $this->useDraftThenPost();
         $this->seedInventoryMappings();
 
         $unit = Unit::query()->create(['code' => 'PCS', 'name' => 'Pieces', 'precision' => 0, 'is_active' => true]);
@@ -262,6 +263,7 @@ class StockOpnameTest extends JournalTestCase
     public function test_period_lock_blocks_finalize(): void
     {
         $ctx = $this->setUpTenant(role: 'warehouse');
+        $this->useDraftThenPost();
         $this->seedInventoryMappings();
 
         $companyId = (int) $ctx['company']->id;

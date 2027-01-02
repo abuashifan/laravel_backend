@@ -2,6 +2,7 @@
 
 namespace App\Shared\Tenant;
 
+use App\Shared\AccountMapping\AccountMappingKey;
 use App\Shared\Models\TenantDatabase;
 use Illuminate\Support\Facades\DB;
 use Throwable;
@@ -26,6 +27,8 @@ class TenantStarterDataService
     public const WAREHOUSE_CODE = 'UTAMA';
 
     public const UNIT_CODE = 'PCS';
+
+    public const SHIPPING_ITEM_CODE = 'ONGKIR';
 
     public function __construct(private readonly TenantConnectionManager $connectionManager) {}
 
@@ -80,6 +83,55 @@ class TenantStarterDataService
                     'name' => 'PCS',
                     'precision' => 0,
                     'is_active' => true,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+            }
+        } catch (Throwable $e) {
+            report($e);
+        }
+    }
+
+    /**
+     * Barang jasa "Ongkos Kirim" untuk ongkir yang ditagih ke pembeli, supaya
+     * pendapatannya masuk ke akunnya sendiri. Hanya untuk template Perdagangan
+     * Umum; agen gas sengaja tidak mendapatkannya.
+     *
+     * Mengganti template menghapus akun lama, jadi barang bawaan ini dipasang
+     * ulang ke akun baru, atau dinonaktifkan bila template barunya tidak
+     * memakainya. Barang berkode sama buatan pengguna tidak disentuh.
+     */
+    public function syncShippingItem(string $templateId): void
+    {
+        try {
+            $tenant = DB::connection('tenant');
+            $now = now();
+            $accountId = $templateId !== 'trading' ? null : $tenant->table('account_mappings')
+                ->where('mapping_key', AccountMappingKey::SALES_SHIPPING_REVENUE)
+                ->value('account_id');
+            $item = $tenant->table('products')->where('product_code', self::SHIPPING_ITEM_CODE)->first(['id', 'metadata', 'sales_account_id']);
+
+            if ($item) {
+                $isStarter = (json_decode((string) $item->metadata, true)['starter'] ?? false) === true;
+                if ($isStarter && $item->sales_account_id === null) {
+                    $tenant->table('products')->where('id', $item->id)->update([
+                        'sales_account_id' => $accountId, 'is_active' => $accountId !== null, 'updated_at' => $now,
+                    ]);
+                }
+
+                return;
+            }
+
+            if ($accountId !== null) {
+                $tenant->table('products')->insert([
+                    'product_code' => self::SHIPPING_ITEM_CODE,
+                    'product_name' => 'Ongkos Kirim',
+                    'product_type' => 'service',
+                    'is_stock_item' => false,
+                    'is_active' => true,
+                    'description' => 'Ongkos kirim yang ditagih ke pembeli.',
+                    'sales_account_id' => $accountId,
+                    'metadata' => json_encode(['starter' => true]),
                     'created_at' => $now,
                     'updated_at' => $now,
                 ]);

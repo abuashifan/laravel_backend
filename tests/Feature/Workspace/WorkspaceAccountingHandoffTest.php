@@ -20,7 +20,7 @@ class WorkspaceAccountingHandoffTest extends JournalTestCase
 
     public function test_approved_activity_becomes_one_accounting_draft_and_requires_qc_before_posting(): void
     {
-        $tenant = $this->setUpTenant();
+        $tenant = $this->setUpTenant(accountingSettingOverrides: ['transaction_workflow_mode' => 'draft_then_post', 'auto_post_transactions' => false]);
         $this->setUpProductTenant($tenant['company'], 'workspace', 'workspace_pilot');
         $headers = $tenant['headers'];
         $document = $this->submittedActivity($headers);

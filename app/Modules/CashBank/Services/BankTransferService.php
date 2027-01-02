@@ -4,6 +4,7 @@ namespace App\Modules\CashBank\Services;
 
 use App\Modules\CashBank\Models\BankTransfer;
 use App\Modules\Journal\Models\JournalEntry;
+use App\Modules\Settings\Support\AutoPostsOnCreate;
 use App\Shared\Api\AppliesListQuery;
 use App\Shared\Api\AttachesCreatorNames;
 use App\Shared\Audit\AuditLogService;
@@ -27,6 +28,7 @@ class BankTransferService
 {
     use AppliesListQuery;
     use AttachesCreatorNames;
+    use AutoPostsOnCreate;
     use ChangesTransactionDocuments;
     use TracksDocumentHistory;
 
@@ -37,6 +39,8 @@ class BankTransferService
     protected string $listDateColumn = 'transfer_date';
 
     protected string $listStatusColumn = 'status';
+
+    protected string $listAmountColumn = 'amount';
 
     protected array $listDefaultSort = ['transfer_date' => 'desc', 'id' => 'desc'];
 
@@ -75,6 +79,7 @@ class BankTransferService
         return BankTransfer::query()->with('fromCashBankAccount', 'toCashBankAccount')->findOrFail($id);
     }
 
+    /** Langsung terposting bila perusahaan memakai auto post; lihat catatan di CashPaymentService::create(). */
     public function create(array $data): BankTransfer
     {
         $company = $this->tenantContext->company();
@@ -98,8 +103,9 @@ class BankTransferService
                 'status' => 'draft',
                 'created_by' => auth()->id(),
             ]));
+            $transfer = $transfer->refresh()->load('fromCashBankAccount', 'toCashBankAccount');
 
-            return $transfer->refresh()->load('fromCashBankAccount', 'toCashBankAccount');
+            return $this->shouldAutoPostOnCreate() ? $this->post($transfer) : $transfer;
         });
     }
 

@@ -36,6 +36,9 @@ use Illuminate\Database\Eloquent\Model;
  * @property-read string $listStatusColumn Kolom status. Modul transaksi
  *   memakai `'status'` (string); master data memakai `'is_active'` (boolean,
  *   dipetakan dari `?status=active|inactive` — lihat `applyListStatusQuery()`).
+ * @property-read string $listAmountColumn Kolom nilai dokumen untuk `amount_min` dan
+ *   `amount_max`. Satu-satunya yang boleh tidak dideklarasikan: modul tanpa
+ *   properti ini mengabaikan kedua saringan itu.
  * @property-read array<string,string> $listDefaultSort Urutan bila `sort_by`
  *   tidak dikirim, mis. `['invoice_date' => 'desc', 'id' => 'desc']`.
  * @property-read array<int,string> $listSortable Kolom yang boleh dipakai
@@ -68,6 +71,7 @@ trait AppliesListQuery
             $filters['date_from'] ?? $filters['start_date'] ?? null,
             $filters['date_to'] ?? $filters['end_date'] ?? null,
         );
+        $this->applyListAmountRangeQuery($query, $filters['amount_min'] ?? null, $filters['amount_max'] ?? null);
         $this->applyListSortQuery(
             $query,
             (string) ($filters['sort_by'] ?? $filters['sort'] ?? ''),
@@ -172,6 +176,22 @@ trait AppliesListQuery
         }
         if ($endDate !== null && $endDate !== '') {
             $query->whereDate($this->listDateColumn, '<=', (string) $endDate);
+        }
+    }
+
+    /**
+     * @param  Builder<covariant Model>  $query
+     */
+    private function applyListAmountRangeQuery(Builder $query, mixed $min, mixed $max): void
+    {
+        if (! property_exists($this, 'listAmountColumn')) {
+            return;
+        }
+        if (is_numeric($min)) {
+            $query->where($this->listAmountColumn, '>=', $min + 0);
+        }
+        if (is_numeric($max)) {
+            $query->where($this->listAmountColumn, '<=', $max + 0);
         }
     }
 
