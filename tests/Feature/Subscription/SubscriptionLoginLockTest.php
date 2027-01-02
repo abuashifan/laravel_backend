@@ -43,7 +43,7 @@ class SubscriptionLoginLockTest extends TestCase
     public function test_client_with_active_subscription_can_log_in(): void
     {
         $client = $this->client();
-        app(SubscriptionService::class)->subscribe($client, Plan::where('code', 'basic')->firstOrFail(), 'monthly');
+        app(SubscriptionService::class)->subscribe($client, Plan::where('code', 'basic')->firstOrFail());
 
         $this->postJson('/api/auth/login', ['email' => $client->email, 'password' => 'password123'])
             ->assertStatus(200);
@@ -53,7 +53,7 @@ class SubscriptionLoginLockTest extends TestCase
     {
         $client = $this->client();
         $subscription = app(SubscriptionService::class)->subscribe(
-            $client, Plan::where('code', 'basic')->firstOrFail(), 'monthly', now()->subMonth()->subDays(3)
+            $client, Plan::where('code', 'basic')->firstOrFail(), now()->subYear()->subDays(3)
         );
         // ends_at sudah lewat beberapa hari, tapi masih dalam tenggang 7 hari.
         $this->assertTrue(now()->gt($subscription->ends_at));
@@ -67,7 +67,7 @@ class SubscriptionLoginLockTest extends TestCase
     {
         $client = $this->client();
         app(SubscriptionService::class)->subscribe(
-            $client, Plan::where('code', 'basic')->firstOrFail(), 'monthly', now()->subMonth()->subDays(10)
+            $client, Plan::where('code', 'basic')->firstOrFail(), now()->subYear()->subDays(10)
         );
 
         $res = $this->postJson('/api/auth/login', ['email' => $client->email, 'password' => 'password123']);
@@ -80,7 +80,7 @@ class SubscriptionLoginLockTest extends TestCase
     public function test_cancelled_client_cannot_log_in(): void
     {
         $client = $this->client();
-        app(SubscriptionService::class)->subscribe($client, Plan::where('code', 'basic')->firstOrFail(), 'monthly');
+        app(SubscriptionService::class)->subscribe($client, Plan::where('code', 'basic')->firstOrFail());
         app(SubscriptionService::class)->cancel($client);
 
         $this->postJson('/api/auth/login', ['email' => $client->email, 'password' => 'password123'])
@@ -92,7 +92,7 @@ class SubscriptionLoginLockTest extends TestCase
     {
         $client = $this->client();
         app(SubscriptionService::class)->subscribe(
-            $client, Plan::where('code', 'basic')->firstOrFail(), 'monthly', now()->subMonth()->subDays(10)
+            $client, Plan::where('code', 'basic')->firstOrFail(), now()->subYear()->subDays(10)
         );
 
         $this->postJson('/api/auth/login', ['email' => $client->email, 'password' => 'password123'])
@@ -108,7 +108,7 @@ class SubscriptionLoginLockTest extends TestCase
     {
         $client = $this->client();
         app(SubscriptionService::class)->subscribe(
-            $client, Plan::where('code', 'basic')->firstOrFail(), 'monthly', now()->subMonth()->subDays(10)
+            $client, Plan::where('code', 'basic')->firstOrFail(), now()->subYear()->subDays(10)
         );
 
         $res = $this->postJson('/api/auth/login', ['email' => $client->email, 'password' => 'wrong']);
@@ -120,7 +120,7 @@ class SubscriptionLoginLockTest extends TestCase
     public function test_login_response_includes_subscription_summary_for_the_banner(): void
     {
         $client = $this->client();
-        app(SubscriptionService::class)->subscribe($client, Plan::where('code', 'basic')->firstOrFail(), 'monthly');
+        app(SubscriptionService::class)->subscribe($client, Plan::where('code', 'basic')->firstOrFail());
 
         $res = $this->postJson('/api/auth/login', ['email' => $client->email, 'password' => 'password123']);
 
@@ -143,7 +143,7 @@ class SubscriptionLoginLockTest extends TestCase
     {
         $client = $this->client();
         app(SubscriptionService::class)->subscribe(
-            $client, Plan::where('code', 'basic')->firstOrFail(), 'monthly', now()->subMonth()->subDays(3)
+            $client, Plan::where('code', 'basic')->firstOrFail(), now()->subYear()->subDays(3)
         );
         Sanctum::actingAs($client, ['*']);
 

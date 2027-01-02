@@ -236,11 +236,11 @@ class PosSignupTeamTest extends TestCase
             ->assertJsonPath('data.data.0.pos_subscription.is_trial', true);
 
         $paid = Plan::query()->where('code', Plan::POS_CODE)->value('id');
-        $this->postJson("/api/admin/clients/{$owner->id}/renew", ['plan_id' => $paid, 'billing_cycle' => 'monthly'], $adminAuth)
-            ->assertOk()->assertJsonPath('data.pos_subscription.billing_cycle', 'monthly');
+        $this->postJson("/api/admin/clients/{$owner->id}/renew", ['plan_id' => $paid], $adminAuth)
+            ->assertOk()->assertJsonPath('data.pos_subscription.billing_cycle', 'yearly');
 
         $due = $this->getJson('/api/admin/clients/due-soon', $adminAuth)->assertOk()->json('data');
-        $this->assertSame([], array_values(array_filter($due, fn ($row) => $row['id'] === $owner->id)), 'Trial + 1 bulan tidak jatuh tempo ≤14 hari.');
+        $this->assertSame([], array_values(array_filter($due, fn ($row) => $row['id'] === $owner->id)), 'Trial + 1 tahun tidak jatuh tempo ≤14 hari.');
     }
 
     /** @return array{0: User, 1: array<string, string>} */

@@ -23,12 +23,11 @@ use InvalidArgumentException;
  */
 class SubscriptionService
 {
-    /** Enum tertutup dua nilai — tidak ada kuartalan, tidak ada seumur hidup. */
-    public const CYCLE_MONTHLY = 'monthly';
-
+    /**
+     * Semua langganan per tahun (keputusan pemilik produk 2027-01-02). Baris lama boleh bernilai `monthly`;
+     * perpanjangannya tetap menjadi tahunan.
+     */
     public const CYCLE_YEARLY = 'yearly';
-
-    private const VALID_CYCLES = [self::CYCLE_MONTHLY, self::CYCLE_YEARLY];
 
     /** Akses penuh selama tenggang; kunci penuh sesudahnya. */
     public const GRACE_DAYS = 7;
@@ -58,10 +57,8 @@ class SubscriptionService
      * kolom `price`; kenaikan harga paket nanti tidak menyentuh langganan
      * yang sedang berjalan.
      */
-    public function subscribe(User $client, Plan $plan, string $cycle, ?Carbon $startsAt = null): Subscription
+    public function subscribe(User $client, Plan $plan, ?Carbon $startsAt = null): Subscription
     {
-        $this->assertValidCycle($cycle);
-
         $product = $plan->productKey();
         $state = $this->stateFor($client, $product);
         if (in_array($state, [self::STATE_ACTIVE, self::STATE_GRACE], true)) {
@@ -71,7 +68,7 @@ class SubscriptionService
         }
 
         $startsAt ??= now();
-        $endsAt = $this->addCycle($startsAt, $cycle);
+        $endsAt = $startsAt->copy()->addYearNoOverflow();
 
         $subscription = Subscription::query()->create([
             'user_id' => $client->id,
@@ -79,8 +76,8 @@ class SubscriptionService
             'product' => $product,
             'starts_at' => $startsAt,
             'ends_at' => $endsAt,
-            'billing_cycle' => $cycle,
-            'price' => $this->priceFor($plan, $cycle),
+            'billing_cycle' => self::CYCLE_YEARLY,
+            'price' => (float) $plan->yearly_price,
         ]);
 
         $this->syncUserPlan($client, $plan);
@@ -91,10 +88,10 @@ class SubscriptionService
     /**
      * Baris baru yang mulai TEPAT di `ends_at` baris sebelumnya — bukan hari
      * ini. Riwayat penagihan terbentuk sendiri: setiap baris punya harga dan
-     * periodenya sendiri. `$plan`/`$cycle` null berarti melanjutkan paket dan
-     * siklus yang sama dengan langganan sebelumnya.
+     * periodenya sendiri. `$plan` null berarti melanjutkan paket yang sama
+     * dengan langganan sebelumnya.
      */
-    public function renew(User $client, ?Plan $plan = null, ?string $cycle = null, string $product = self::PRODUCT_ACCOUNTING): Subscription
+    public function renew(User $client, ?Plan $plan = null, string $product = self::PRODUCT_ACCOUNTING): Subscription
     {
         $product = $plan?->productKey() ?? $product;
         $previous = $this->currentFor($client, $product);
@@ -105,15 +102,13 @@ class SubscriptionService
             );
         }
 
-        $cycle ??= $previous->billing_cycle;
-        $this->assertValidCycle($cycle);
         $plan ??= $previous->plan;
         if ($plan->productKey() !== $product) {
             throw new InvalidArgumentException('Paket baru harus untuk produk yang sama dengan langganan sebelumnya.');
         }
 
         $startsAt = $previous->ends_at;
-        $endsAt = $this->addCycle($startsAt, $cycle);
+        $endsAt = $startsAt->copy()->addYearNoOverflow();
 
         $subscription = Subscription::query()->create([
             'user_id' => $client->id,
@@ -121,8 +116,8 @@ class SubscriptionService
             'product' => $product,
             'starts_at' => $startsAt,
             'ends_at' => $endsAt,
-            'billing_cycle' => $cycle,
-            'price' => $this->priceFor($plan, $cycle),
+            'billing_cycle' => self::CYCLE_YEARLY,
+            'price' => (float) $plan->yearly_price,
         ]);
 
         $this->syncUserPlan($client, $plan);
@@ -238,7 +233,7 @@ class SubscriptionService
             'product' => $product,
             'starts_at' => $startsAt,
             'ends_at' => $startsAt->copy()->addDays($days),
-            'billing_cycle' => self::CYCLE_MONTHLY,
+            'billing_cycle' => self::CYCLE_YEARLY,
             'price' => 0,
             'metadata' => ['trial' => true],
         ]);
@@ -318,28 +313,5 @@ class SubscriptionService
         if ($plan->productKey() === self::PRODUCT_ACCOUNTING) {
             $client->forceFill(['plan_id' => $plan->id])->save();
         }
-    }
-
-    private function assertValidCycle(string $cycle): void
-    {
-        if (! in_array($cycle, self::VALID_CYCLES, true)) {
-            throw new InvalidArgumentException("Siklus penagihan tidak valid: {$cycle}. Hanya 'monthly' atau 'yearly'.");
-        }
-    }
-
-    /**
-     * Varian NO-OVERFLOW wajib: langganan bulanan yang mulai 31 Januari
-     * berakhir 28/29 Februari, bukan melompat ke 3 Maret.
-     */
-    private function addCycle(Carbon $from, string $cycle): Carbon
-    {
-        return $cycle === self::CYCLE_YEARLY
-            ? $from->copy()->addYearNoOverflow()
-            : $from->copy()->addMonthNoOverflow();
-    }
-
-    private function priceFor(Plan $plan, string $cycle): float
-    {
-        return (float) ($cycle === self::CYCLE_YEARLY ? $plan->yearly_price : $plan->monthly_price);
     }
 }

@@ -54,9 +54,13 @@ class AdminSubscriptionManagementTest extends TestCase
                 'plan_id' => $plan->id,
                 'billing_cycle' => 'monthly',
             ])
+            ->assertStatus(422);
+
+        $this->actingAsAdmin($admin)
+            ->postJson("/api/admin/clients/{$client->id}/subscribe", ['plan_id' => $plan->id])
             ->assertStatus(200)
             ->assertJsonPath('data.subscription.state', 'active')
-            ->assertJsonPath('data.subscription.billing_cycle', 'monthly')
+            ->assertJsonPath('data.subscription.billing_cycle', 'yearly')
             ->assertJsonPath('data.plan.code', 'pro');
     }
 
@@ -64,12 +68,11 @@ class AdminSubscriptionManagementTest extends TestCase
     {
         $admin = $this->platformAdmin();
         $client = User::factory()->create(['status' => 'active']);
-        app(SubscriptionService::class)->subscribe($client, Plan::where('code', 'basic')->firstOrFail(), 'monthly');
+        app(SubscriptionService::class)->subscribe($client, Plan::where('code', 'basic')->firstOrFail());
 
         $this->actingAsAdmin($admin)
             ->postJson("/api/admin/clients/{$client->id}/subscribe", [
                 'plan_id' => Plan::where('code', 'pro')->value('id'),
-                'billing_cycle' => 'monthly',
             ])
             ->assertStatus(422);
     }
@@ -78,7 +81,7 @@ class AdminSubscriptionManagementTest extends TestCase
     {
         $admin = $this->platformAdmin();
         $client = User::factory()->create(['status' => 'active']);
-        app(SubscriptionService::class)->subscribe($client, Plan::where('code', 'basic')->firstOrFail(), 'monthly');
+        app(SubscriptionService::class)->subscribe($client, Plan::where('code', 'basic')->firstOrFail());
 
         $this->actingAsAdmin($admin)
             ->postJson("/api/admin/clients/{$client->id}/renew")
@@ -92,7 +95,7 @@ class AdminSubscriptionManagementTest extends TestCase
     {
         $admin = $this->platformAdmin();
         $client = User::factory()->create(['status' => 'active']);
-        app(SubscriptionService::class)->subscribe($client, Plan::where('code', 'basic')->firstOrFail(), 'monthly');
+        app(SubscriptionService::class)->subscribe($client, Plan::where('code', 'basic')->firstOrFail());
         $enterprise = Plan::where('code', 'enterprise')->firstOrFail();
 
         $this->actingAsAdmin($admin)
@@ -106,7 +109,7 @@ class AdminSubscriptionManagementTest extends TestCase
         $admin = $this->platformAdmin();
         $client = User::factory()->create(['status' => 'active']);
         app(SubscriptionService::class)->subscribe(
-            $client, Plan::where('code', 'basic')->firstOrFail(), 'monthly', now()->subMonth()->subDays(10)
+            $client, Plan::where('code', 'basic')->firstOrFail(), now()->subYear()->subDays(10)
         );
         $this->assertSame(SubscriptionService::STATE_EXPIRED, app(SubscriptionService::class)->stateFor($client));
 
@@ -122,13 +125,13 @@ class AdminSubscriptionManagementTest extends TestCase
         $service = app(SubscriptionService::class);
 
         $dueSoon = User::factory()->create(['status' => 'active', 'name' => 'Client Due Soon']);
-        $service->subscribe($dueSoon, Plan::where('code', 'basic')->firstOrFail(), 'monthly', now()->subMonth()->addDays(10));
+        $service->subscribe($dueSoon, Plan::where('code', 'basic')->firstOrFail(), now()->subYear()->addDays(10));
 
         $inGrace = User::factory()->create(['status' => 'active', 'name' => 'Client In Grace']);
-        $service->subscribe($inGrace, Plan::where('code', 'basic')->firstOrFail(), 'monthly', now()->subMonth()->subDays(2));
+        $service->subscribe($inGrace, Plan::where('code', 'basic')->firstOrFail(), now()->subYear()->subDays(2));
 
         $farAway = User::factory()->create(['status' => 'active', 'name' => 'Client Far Away']);
-        $service->subscribe($farAway, Plan::where('code', 'basic')->firstOrFail(), 'monthly');
+        $service->subscribe($farAway, Plan::where('code', 'basic')->firstOrFail());
 
         $res = $this->actingAsAdmin($admin)->getJson('/api/admin/clients/due-soon')->assertStatus(200);
 

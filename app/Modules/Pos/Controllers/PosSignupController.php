@@ -96,7 +96,7 @@ class PosSignupController extends PosController
             throw ApiException::make('PLAN_NOT_AVAILABLE', 'Paket gratis sedang tidak tersedia.', 422);
         }
 
-        $this->subscriptions->subscribe($user, $plan, 'yearly');
+        $this->subscriptions->subscribe($user, $plan);
 
         return $this->successResponse($this->accountPayload($user->refresh()), 'Paket Kasir Gratis aktif.');
     }

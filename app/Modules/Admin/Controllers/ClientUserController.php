@@ -258,11 +258,11 @@ class ClientUserController extends Controller
 
         $data = $request->validate([
             'plan_id' => ['required', 'integer', 'exists:plans,id'],
-            'billing_cycle' => ['required', Rule::in(['monthly', 'yearly'])],
+            'billing_cycle' => ['sometimes', Rule::in([SubscriptionService::CYCLE_YEARLY])],
         ]);
 
         try {
-            $subscriptions->subscribe($user, Plan::query()->findOrFail($data['plan_id']), $data['billing_cycle']);
+            $subscriptions->subscribe($user, Plan::query()->findOrFail($data['plan_id']));
         } catch (InvalidArgumentException $e) {
             return $this->errorResponse($e->getMessage(), 422);
         }
@@ -293,8 +293,8 @@ class ClientUserController extends Controller
 
     /**
      * Baris baru yang mulai TEPAT di `ends_at` langganan sebelumnya — bukan
-     * hari ini. `plan_id`/`billing_cycle` kosong berarti melanjutkan yang
-     * sama dengan langganan sebelumnya.
+     * hari ini. `plan_id` kosong berarti melanjutkan paket yang
+     * sama. Lamanya selalu setahun.
      */
     public function renew(Request $request, int $id, SubscriptionService $subscriptions): JsonResponse
     {
@@ -302,7 +302,7 @@ class ClientUserController extends Controller
 
         $data = $request->validate([
             'plan_id' => ['sometimes', 'nullable', 'integer', 'exists:plans,id'],
-            'billing_cycle' => ['sometimes', 'nullable', Rule::in(['monthly', 'yearly'])],
+            'billing_cycle' => ['sometimes', 'nullable', Rule::in([SubscriptionService::CYCLE_YEARLY])],
             // Produk yang diperpanjang bila `plan_id` kosong; bawaan akuntansi.
             'product' => ['sometimes', Rule::in([SubscriptionService::PRODUCT_ACCOUNTING, ...self::OTHER_PRODUCTS])],
         ]);
@@ -311,7 +311,6 @@ class ClientUserController extends Controller
             $subscriptions->renew(
                 $user,
                 ! empty($data['plan_id']) ? Plan::query()->findOrFail($data['plan_id']) : null,
-                $data['billing_cycle'] ?? null,
                 $data['product'] ?? SubscriptionService::PRODUCT_ACCOUNTING,
             );
         } catch (InvalidArgumentException $e) {
