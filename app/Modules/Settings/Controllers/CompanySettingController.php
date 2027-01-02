@@ -14,7 +14,11 @@ use App\Shared\Audit\AuditEvent;
 use App\Shared\Audit\AuditLogService;
 use App\Shared\Permission\PermissionService;
 use App\Shared\Tenant\TenantContext;
+use App\Shared\TransactionLifecycle\Contracts\TransactionDateGuard;
+use App\Shared\TransactionLifecycle\TransactionAction;
+use App\Shared\TransactionLifecycle\TransactionModule;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Throwable;
 
 class CompanySettingController extends Controller
@@ -79,6 +83,19 @@ class CompanySettingController extends Controller
             'allow_void_transactions' => (bool) $accounting->allow_void_transactions,
             'transaction_edit_mode' => (string) ($accounting->transaction_edit_mode ?? 'lock'),
         ], 'Company workflow settings retrieved successfully');
+    }
+
+    public function dateCheck(Request $request, TransactionDateGuard $dateGuard): JsonResponse
+    {
+        $data = $request->validate(['date' => ['required', 'date_format:Y-m-d']]);
+        $result = $dateGuard->check($data['date'], TransactionAction::POST, TransactionModule::JOURNAL);
+        $status = $result->denied() ? 'denied' : ($result->isWarning() ? 'warning' : 'allowed');
+
+        return $this->successResponse([
+            'status' => $status,
+            'code' => $status === 'allowed' ? null : $result->toArray()['code'],
+            'message' => $status === 'allowed' ? null : $result->toArray()['message'],
+        ], 'Transaction date checked successfully');
     }
 
     public function updateProfile(UpdateCompanyProfileRequest $request): JsonResponse

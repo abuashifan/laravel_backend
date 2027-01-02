@@ -12,7 +12,9 @@ use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
 use App\Shared\Models\User;
 use App\Shared\Tenant\TenantContext;
+use App\Shared\TransactionLifecycle\Contracts\TransactionDateGuard;
 use App\Shared\TransactionLifecycle\DocumentLock;
+use App\Shared\TransactionLifecycle\TransactionAction;
 use App\Shared\TransactionLifecycle\TransactionDependents;
 use App\Shared\TransactionLifecycle\TransactionModule;
 use App\Shared\TransactionLifecycle\TransactionPolicyResult;
@@ -55,6 +57,7 @@ class JournalEntryService
         private readonly CompanySettingService $companySettingService,
         private readonly TransactionPolicyService $policyService,
         private readonly TransactionRevisionService $revisionService,
+        private readonly TransactionDateGuard $dateGuard,
         private readonly ?AuditLogService $auditLogService = null,
     ) {}
 
@@ -273,6 +276,7 @@ class JournalEntryService
                 (string) $journal->status,
                 $this->dependents($journal),
                 $journal->journal_date?->toDateString(),
+                TransactionPolicyService::UNPOSTED_STATUSES,
             );
 
             $lines = $this->normalizer->normalize((array) ($data['lines'] ?? []));
@@ -294,7 +298,20 @@ class JournalEntryService
             $journal->incrementRevision();
 
             if (array_key_exists('journal_date', $data) && $data['journal_date']) {
+                // Tanggal baru harus lolos aturan yang sama seperti jurnal baru,
+                // supaya edit tidak memindahkan jurnal ke periode terkunci.
+                $dateCheck = $this->dateGuard->check((string) $data['journal_date'], TransactionAction::EDIT, TransactionModule::JOURNAL);
+                if ($dateCheck->denied()) {
+                    $this->throwFromPolicy($dateCheck);
+                }
                 $journal->journal_date = (string) $data['journal_date'];
+            }
+
+            // Isi yang disetujui sudah berubah, jadi kembali ke draf.
+            if ($journal->isApproved()) {
+                $journal->status = 'draft';
+                $journal->approved_by = null;
+                $journal->approved_at = null;
             }
 
             if (array_key_exists('description', $data)) {
@@ -378,12 +395,8 @@ class JournalEntryService
                 $this->throwFromPolicy($policy);
             }
 
-            $company = $this->tenantContext->company();
-            if ($company) {
-                $workflow = $this->companySettingService->getOrCreateAccountingSetting($company);
-                if ($workflow->transaction_workflow_mode === 'draft_approve_post' && ! $journal->isApproved()) {
-                    throw ApiException::make(ApiErrorCode::JOURNAL_REQUIRES_APPROVAL, 'Journal must be approved before posting.', 422);
-                }
+            if ($this->policyService->approvalRequired() && ! $journal->isApproved()) {
+                throw ApiException::make(ApiErrorCode::JOURNAL_REQUIRES_APPROVAL, 'Journal must be approved before posting.', 422);
             }
 
             $journal = $this->postingService->post($journal, $userId);
@@ -456,6 +469,7 @@ class JournalEntryService
                 (string) $journal->status,
                 $this->dependents($journal),
                 $journal->journal_date?->toDateString(),
+                TransactionPolicyService::UNPOSTED_STATUSES,
             );
 
             $reason = trim((string) $reason);

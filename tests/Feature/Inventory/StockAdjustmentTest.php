@@ -104,10 +104,6 @@ class StockAdjustmentTest extends JournalTestCase
         $setting->max_future_days = null;
         $setting->save();
 
-        $fy = app(FiscalYearService::class)->getOrCreateActiveFiscalYear($ctx['company']);
-        $fy->locked_until = '2026-01-31';
-        $fy->save();
-
         $unit = Unit::query()->create(['code' => 'PCS', 'name' => 'Pieces', 'precision' => 0, 'is_active' => true]);
         $wh = Warehouse::query()->create(['code' => 'WH1', 'name' => 'Main', 'is_default' => true, 'is_active' => true]);
         $p = Product::query()->create(['product_code' => 'SKU1', 'product_name' => 'Item', 'product_type' => 'goods', 'unit_id' => $unit->id, 'is_stock_item' => true, 'is_active' => true]);
@@ -120,6 +116,10 @@ class StockAdjustmentTest extends JournalTestCase
         ], $ctx['headers'])->assertStatus(201);
         $id = (int) $adj->json('data.id');
         $this->patchJson('/api/inventory/stock-adjustments/'.$id.'/approve', [], $ctx['headers'])->assertStatus(200);
+
+        $fy = app(FiscalYearService::class)->getOrCreateActiveFiscalYear($ctx['company']);
+        $fy->locked_until = '2026-01-31';
+        $fy->save();
 
         $res = $this->patchJson('/api/inventory/stock-adjustments/'.$id.'/post', [], $ctx['headers']);
         $res->assertStatus(422);

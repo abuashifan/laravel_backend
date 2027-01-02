@@ -302,6 +302,7 @@ class SalesReturnService
             (string) $return->status,
             $this->dependents($return),
             $return->return_date?->toDateString(),
+            TransactionPolicyService::UNPOSTED_STATUSES,
         );
 
         if ($return->status === 'draft') {
@@ -321,6 +322,12 @@ class SalesReturnService
             $this->reopenToDraft($return, 'Diedit setelah posting (revisi '.((int) ($return->revision_no ?? 0) + 1).')');
             $return = $this->updateDraft($return->refresh(), $data);
 
+            // Sudah pernah lolos approval; posting ulang tidak meminta approval lagi.
+            if ($this->changePolicy()->approvalRequired()) {
+                $return->status = 'approved';
+                $return->save();
+            }
+
             return $this->post($return);
         });
     }
@@ -338,6 +345,7 @@ class SalesReturnService
                 (string) $return->status,
                 $this->dependents($return),
                 $return->return_date?->toDateString(),
+                TransactionPolicyService::UNPOSTED_STATUSES,
             );
 
             $reason = trim((string) $reason);
@@ -406,7 +414,10 @@ class SalesReturnService
         return DocumentLock::run($return, function () use ($return): SalesReturn {
             if ($return->status !== 'draft') {
                 throw ApiException::make('INVALID_SALES_RETURN_STATUS', 'Invalid sales return status transition.', 422);
-            } $return->status = 'approved';
+            }
+            $this->guardDate((string) $return->return_date);
+
+            $return->status = 'approved';
             $return->approved_by = auth()->id();
             $return->approved_at = now();
             $return->save();
@@ -421,6 +432,7 @@ class SalesReturnService
             if (! in_array($return->status, ['draft', 'approved'], true)) {
                 throw ApiException::make('INVALID_SALES_RETURN_STATUS', 'Sales return cannot be posted.', 422);
             }
+            $this->changePolicy()->assertApprovedBeforePost((string) $return->status);
             $this->guardDate((string) $return->return_date);
             $this->assertMapping('sales.return');
 
@@ -449,7 +461,9 @@ class SalesReturnService
                 throw ApiException::make('SALES_RETURN_ALREADY_VOID', 'Sales return already void.', 422);
             }
             $reason = $this->voidEffectService->requireReason($reason);
-            $this->guardDate((string) $return->return_date, 'void');
+            if (! in_array($return->status, TransactionPolicyService::UNPOSTED_STATUSES, true)) {
+                $this->guardDate((string) $return->return_date, 'void');
+            }
             $refunds = $this->dependents($return);
             if ($refunds !== []) {
                 throw ApiException::make('TRANSACTION_HAS_DEPENDENCY', 'Batalkan pengembalian dana retur ini lebih dulu.', 422, ['dependents' => $refunds]);

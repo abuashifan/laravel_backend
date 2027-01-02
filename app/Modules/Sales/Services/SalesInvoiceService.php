@@ -175,6 +175,7 @@ class SalesInvoiceService
             (string) $invoice->status,
             $this->dependents($invoice),
             $invoice->invoice_date?->toDateString(),
+            TransactionPolicyService::UNPOSTED_STATUSES,
         );
 
         if ($invoice->status === 'draft') {
@@ -188,7 +189,7 @@ class SalesInvoiceService
 
             // Dimuat ulang: hasil updateDraft membawa atribut tampilan
             // (ringkasan deposit) yang bukan kolom dan akan ikut tersimpan.
-            return $wasPosted ? $this->post(SalesInvoice::query()->findOrFail($invoice->id)) : $invoice;
+            return $wasPosted ? $this->repost(SalesInvoice::query()->findOrFail($invoice->id)) : $invoice;
         });
     }
 
@@ -205,6 +206,7 @@ class SalesInvoiceService
                 (string) $invoice->status,
                 $this->dependents($invoice),
                 $invoice->invoice_date?->toDateString(),
+                TransactionPolicyService::UNPOSTED_STATUSES,
             );
 
             $reason = trim((string) $reason);
@@ -429,6 +431,7 @@ class SalesInvoiceService
             if ($invoice->status !== 'draft') {
                 throw ApiException::make('INVALID_SALES_INVOICE_STATUS', 'Invalid sales invoice status transition.', 422);
             }
+            $this->guardDate((string) $invoice->invoice_date);
 
             $invoice->status = 'approved';
             $invoice->approved_by = auth()->id();
@@ -445,12 +448,8 @@ class SalesInvoiceService
             if (! in_array($invoice->status, ['draft', 'approved'], true)) {
                 throw ApiException::make('INVALID_SALES_INVOICE_STATUS', 'Invoice cannot be posted from current status.', 422);
             }
-
-            $dateCheck = $this->dateGuardService->check((string) $invoice->invoice_date, 'post', 'sales');
-            if ($dateCheck->denied()) {
-                $arr = $dateCheck->toArray();
-                throw ApiException::make((string) $arr['code'], (string) $arr['message'], 422, (array) $arr['reasons'], (array) $arr['meta']);
-            }
+            $this->changePolicy()->assertApprovedBeforePost((string) $invoice->status);
+            $this->guardDate((string) $invoice->invoice_date);
 
             if ((float) $invoice->tax_total > 0) {
                 $this->assertMapping('sales.tax_output');
@@ -496,7 +495,9 @@ class SalesInvoiceService
                 throw ApiException::make('SALES_INVOICE_ALREADY_VOID', 'Sales invoice already void.', 422);
             }
             $reason = $this->voidEffectService->requireReason($reason);
-            $this->guardVoidDate((string) $invoice->invoice_date);
+            if (! in_array($invoice->status, TransactionPolicyService::UNPOSTED_STATUSES, true)) {
+                $this->guardDate((string) $invoice->invoice_date, 'void');
+            }
 
             $receiptIds = SalesReceiptLine::query()->where('sales_invoice_id', $invoice->id)->select('sales_receipt_id');
             if (SalesReceipt::query()->where('status', 'posted')->where(fn ($q) => $q->where('sales_invoice_id', $invoice->id)->orWhereIn('id', $receiptIds))->exists()) {
@@ -554,7 +555,7 @@ class SalesInvoiceService
     private function reopenToDraft(SalesInvoice $invoice, string $reason): void
     {
         if ($invoice->status !== 'approved') {
-            $this->guardVoidDate((string) $invoice->invoice_date);
+            $this->guardDate((string) $invoice->invoice_date, 'void');
             $this->reversePostingEffects($invoice, $reason);
             $invoice->journal_entry_id = null;
             $invoice->deposit_allocation_journal_entry_id = null;
@@ -570,6 +571,17 @@ class SalesInvoiceService
         $invoice->save();
 
         $this->auditSales($this->auditLogService, 'sales_invoice.reopened', 'sales', $invoice, 'invoice_number', ['reason' => $reason]);
+    }
+
+    /** Posting ulang setelah diedit. Sudah pernah lolos approval, jadi tidak meminta approval lagi. */
+    private function repost(SalesInvoice $invoice): SalesInvoice
+    {
+        if ($this->changePolicy()->approvalRequired()) {
+            $invoice->status = 'approved';
+            $invoice->save();
+        }
+
+        return $this->post($invoice);
     }
 
     private function changePolicy(): TransactionPolicyService
@@ -921,9 +933,9 @@ class SalesInvoiceService
         }
     }
 
-    private function guardVoidDate(string $date): void
+    private function guardDate(string $date, string $action = 'post'): void
     {
-        $check = $this->dateGuardService->check($date, 'void', 'sales');
+        $check = $this->dateGuardService->check($date, $action, 'sales');
         if ($check->denied()) {
             $arr = $check->toArray();
             throw ApiException::make((string) $arr['code'], (string) $arr['message'], 422, (array) $arr['reasons'], (array) $arr['meta']);

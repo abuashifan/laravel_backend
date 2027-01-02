@@ -6,6 +6,8 @@ use Illuminate\Support\Facades\Route;
 
 Route::middleware(['auth:sanctum', 'company.access'])->group(function () {
     Route::get('/settings/company/workflow', [CompanySettingController::class, 'workflow']);
+    // Dipakai form transaksi untuk memperingatkan tanggal yang akan ditolak saat diposting.
+    Route::get('/settings/company/date-check', [CompanySettingController::class, 'dateCheck']);
     // Kop surat untuk cetak dokumen: siapa pun yang boleh mencetak dokumen
     // perlu identitas perusahaan, tanpa harus boleh melihat pengaturannya.
     Route::get('/settings/company/letterhead', [CompanySettingController::class, 'letterhead']);

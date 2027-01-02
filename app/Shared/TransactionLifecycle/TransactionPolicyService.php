@@ -29,6 +29,9 @@ class TransactionPolicyService
 
     public const CHANGE_DELETE = 'delete';
 
+    /** Status dokumen berjurnal yang belum berefek apa pun: belum ada jurnal, stok, atau saldo. */
+    public const UNPOSTED_STATUSES = [TransactionStatus::DRAFT, TransactionStatus::APPROVED];
+
     /**
      * Mode ubah transaksi perusahaan aktif: `lock` (bawaan) atau `open`.
      */
@@ -135,6 +138,30 @@ class TransactionPolicyService
         }
     }
 
+    /**
+     * Apakah dokumen harus disetujui dulu sebelum diposting: mode
+     * "Draft → Approve → Post" atau sakelar "Approval Diperlukan".
+     */
+    public function approvalRequired(): bool
+    {
+        $company = $this->tenantContext->company();
+        if (! $company) {
+            return false;
+        }
+
+        $settings = $this->companySettingService->getOrCreateAccountingSetting($company);
+
+        return (bool) $settings->approval_enabled || $settings->transaction_workflow_mode === 'draft_approve_post';
+    }
+
+    /** Menolak posting langsung dari draf bila perusahaan mewajibkan persetujuan. */
+    public function assertApprovedBeforePost(string $status): void
+    {
+        if ($status === TransactionStatus::DRAFT && $this->approvalRequired()) {
+            throw ApiException::make('TRANSACTION_APPROVAL_REQUIRED', 'Dokumen ini harus disetujui (Approve) dulu sebelum diposting.', 422);
+        }
+    }
+
     private function lockedResult(string $verb, string $status): TransactionPolicyResult
     {
         return TransactionPolicyResult::deny(
@@ -233,7 +260,7 @@ class TransactionPolicyService
                 }
                 // Mode lock menggantikan `allow_edit_posted_transactions`: hanya
                 // draft yang boleh diedit; sisanya lewat void.
-                if ($editMode === self::EDIT_MODE_LOCK && $status !== TransactionStatus::DRAFT) {
+                if ($editMode === self::EDIT_MODE_LOCK && ! in_array($status, self::UNPOSTED_STATUSES, true)) {
                     $dateCheck = $this->dateGuard->check($transactionDate ?? $this->getTransactionDate($transaction), $action, $module);
                     if ($dateCheck->denied()) {
                         return $dateCheck;
@@ -271,6 +298,12 @@ class TransactionPolicyService
             }
 
             $transactionDate ??= $this->getTransactionDate($transaction);
+
+            // Dokumen yang belum diposting tidak punya efek yang perlu dibalik,
+            // jadi dokumen salah tanggal tetap bisa diperbaiki atau dibatalkan.
+            if (in_array($action, [TransactionAction::EDIT, TransactionAction::VOID], true) && in_array($status, self::UNPOSTED_STATUSES, true)) {
+                return TransactionPolicyResult::allow();
+            }
         }
 
         // 6) Date guard / period guard placeholder
