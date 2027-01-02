@@ -37,44 +37,43 @@ class SubscriptionServiceTest extends TestCase
         return Plan::query()->where('code', $code)->firstOrFail();
     }
 
-    public function test_subscribe_computes_ends_at_for_monthly_and_yearly(): void
+    public function test_every_subscription_runs_for_a_year(): void
     {
         $client = User::factory()->create(['status' => 'active']);
-        $start = Carbon::parse('2026-03-10');
+        $subscription = $this->service()->subscribe($client, $this->plan('basic'), Carbon::parse('2026-03-10'));
+        $this->assertTrue($subscription->ends_at->isSameDay(Carbon::parse('2027-03-10')));
+        $this->assertSame('yearly', $subscription->billing_cycle);
 
-        $monthly = $this->service()->subscribe($client, $this->plan('basic'), 'monthly', $start);
-        $this->assertTrue($monthly->ends_at->isSameDay(Carbon::parse('2026-04-10')));
-
-        $client2 = User::factory()->create(['status' => 'active']);
-        $yearly = $this->service()->subscribe($client2, $this->plan('basic'), 'yearly', $start);
-        $this->assertTrue($yearly->ends_at->isSameDay(Carbon::parse('2027-03-10')));
+        // 29 Februari + 1 tahun = 28 Februari, bukan melompat ke 1 Maret.
+        $leap = $this->service()->subscribe(User::factory()->create(['status' => 'active']), $this->plan('basic'), Carbon::parse('2028-02-29'));
+        $this->assertTrue($leap->ends_at->isSameDay(Carbon::parse('2029-02-28')));
     }
 
-    /**
-     * 31 Januari + 1 bulan = 28/29 Februari, bukan melompat ke 3 Maret.
-     */
-    public function test_monthly_cycle_does_not_overflow_past_short_months(): void
+    /** Langganan bulanan dari sebelum keputusan ini diperpanjang menjadi setahun. */
+    public function test_renewing_an_old_monthly_subscription_gives_a_year(): void
     {
         $client = User::factory()->create(['status' => 'active']);
-        $start = Carbon::parse('2026-01-31');
+        $old = $this->service()->subscribe($client, $this->plan('basic'), Carbon::parse('2026-03-10'));
+        $old->forceFill(['billing_cycle' => 'monthly', 'ends_at' => Carbon::parse('2026-04-10')])->save();
 
-        $subscription = $this->service()->subscribe($client, $this->plan('basic'), 'monthly', $start);
+        $renewed = $this->service()->renew($client);
 
-        $this->assertTrue($subscription->ends_at->isSameDay(Carbon::parse('2026-02-28')));
+        $this->assertSame('yearly', $renewed->billing_cycle);
+        $this->assertTrue($renewed->ends_at->isSameDay(Carbon::parse('2027-04-10')));
     }
 
     public function test_price_is_locked_at_subscribe_time(): void
     {
         $client = User::factory()->create(['status' => 'active']);
         $plan = $this->plan('basic');
-        $plan->forceFill(['monthly_price' => 100000])->save();
+        $plan->forceFill(['yearly_price' => 100000])->save();
 
-        $subscription = $this->service()->subscribe($client, $plan, 'monthly');
+        $subscription = $this->service()->subscribe($client, $plan);
         $this->assertSame('100000.00', $subscription->price);
 
         // Kenaikan harga paket sesudahnya tidak menyentuh langganan yang
         // sedang berjalan.
-        $plan->forceFill(['monthly_price' => 250000])->save();
+        $plan->forceFill(['yearly_price' => 250000])->save();
         $this->assertSame('100000.00', $subscription->fresh()->price);
     }
 
@@ -83,7 +82,7 @@ class SubscriptionServiceTest extends TestCase
         $client = User::factory()->create(['status' => 'active', 'plan_id' => null]);
         $plan = $this->plan('pro');
 
-        $this->service()->subscribe($client, $plan, 'monthly');
+        $this->service()->subscribe($client, $plan);
 
         $this->assertSame($plan->id, $client->fresh()->plan_id);
     }
@@ -91,35 +90,34 @@ class SubscriptionServiceTest extends TestCase
     public function test_subscribe_refuses_a_second_active_subscription(): void
     {
         $client = User::factory()->create(['status' => 'active']);
-        $this->service()->subscribe($client, $this->plan('basic'), 'monthly');
+        $this->service()->subscribe($client, $this->plan('basic'));
 
         $this->expectException(InvalidArgumentException::class);
-        $this->service()->subscribe($client, $this->plan('pro'), 'monthly');
+        $this->service()->subscribe($client, $this->plan('pro'));
     }
 
     public function test_renew_creates_a_new_row_starting_exactly_at_previous_ends_at(): void
     {
         $client = User::factory()->create(['status' => 'active']);
         $start = Carbon::parse('2026-01-10');
-        $first = $this->service()->subscribe($client, $this->plan('basic'), 'monthly', $start);
+        $first = $this->service()->subscribe($client, $this->plan('basic'), $start);
 
         $second = $this->service()->renew($client);
 
         $this->assertTrue($second->starts_at->isSameDay($first->ends_at));
-        $this->assertTrue($second->ends_at->isSameDay(Carbon::parse('2026-03-10')));
+        $this->assertTrue($second->ends_at->isSameDay(Carbon::parse('2028-01-10')));
         $this->assertSame(2, Subscription::query()->where('user_id', $client->id)->count());
     }
 
-    public function test_renew_can_switch_plan_and_cycle(): void
+    public function test_renew_can_switch_plan(): void
     {
         $client = User::factory()->create(['status' => 'active']);
-        $this->service()->subscribe($client, $this->plan('basic'), 'monthly');
+        $this->service()->subscribe($client, $this->plan('basic'));
 
         $enterprise = $this->plan('enterprise');
-        $renewed = $this->service()->renew($client, $enterprise, 'yearly');
+        $renewed = $this->service()->renew($client, $enterprise);
 
         $this->assertSame($enterprise->id, $renewed->plan_id);
-        $this->assertSame('yearly', $renewed->billing_cycle);
         $this->assertSame($enterprise->id, $client->fresh()->plan_id);
     }
 
@@ -134,8 +132,8 @@ class SubscriptionServiceTest extends TestCase
     public function test_state_at_the_four_boundaries(): void
     {
         $client = User::factory()->create(['status' => 'active']);
-        $this->service()->subscribe($client, $this->plan('basic'), 'monthly', now()->subDays(29));
-        // ends_at ~= now() + 1 day (30 hari dari mulai, cukup untuk uji "sehari sebelum").
+        $this->service()->subscribe($client, $this->plan('basic'), now()->subYear()->addDay());
+        // Berakhir besok.
         $service = $this->service();
 
         $this->assertSame(SubscriptionService::STATE_ACTIVE, $service->stateFor($client));
@@ -170,7 +168,7 @@ class SubscriptionServiceTest extends TestCase
     public function test_cancel_locks_immediately_without_waiting_for_ends_at(): void
     {
         $client = User::factory()->create(['status' => 'active']);
-        $this->service()->subscribe($client, $this->plan('basic'), 'monthly', now());
+        $this->service()->subscribe($client, $this->plan('basic'), now());
 
         $this->assertSame(SubscriptionService::STATE_ACTIVE, $this->service()->stateFor($client));
 
@@ -183,7 +181,7 @@ class SubscriptionServiceTest extends TestCase
     public function test_client_with_subscription_history_cannot_be_deleted(): void
     {
         $client = User::factory()->create(['status' => 'active']);
-        $this->service()->subscribe($client, $this->plan('basic'), 'monthly');
+        $this->service()->subscribe($client, $this->plan('basic'));
 
         $this->expectException(QueryException::class);
         $client->delete();

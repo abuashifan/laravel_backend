@@ -85,7 +85,7 @@ class TaxAddonTest extends JournalTestCase
     public function test_an_expired_addon_only_closes_writing(): void
     {
         $this->owner->forceFill(['password' => 'password123', 'status' => 'active'])->save();
-        app(SubscriptionService::class)->subscribe($this->owner, Plan::query()->where('code', 'pro')->firstOrFail(), 'yearly');
+        app(SubscriptionService::class)->subscribe($this->owner, Plan::query()->where('code', 'pro')->firstOrFail());
         $this->buy('tax');
         $this->putJson('/api/tax/profile', self::PROFILE, $this->headers)->assertOk();
 
@@ -177,7 +177,7 @@ class TaxAddonTest extends JournalTestCase
     private function buy(string $product): void
     {
         $plan = Plan::query()->where('code', $product)->firstOrFail();
-        app(SubscriptionService::class)->subscribe($this->owner, $plan, 'monthly', Carbon::now());
+        app(SubscriptionService::class)->subscribe($this->owner, $plan, Carbon::now());
         app(PlanPermissionResolver::class)->flush();
         Sanctum::actingAs($this->owner, ['*']);
     }
