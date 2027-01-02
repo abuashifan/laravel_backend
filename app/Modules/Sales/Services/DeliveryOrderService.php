@@ -16,6 +16,7 @@ use App\Shared\Audit\AuditLogService;
 use App\Shared\DocumentNumbering\DocumentNumberService;
 use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
+use App\Shared\SourceDocument\OrderMovementGuard;
 use App\Shared\SourceDocument\SourceLineLinks;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
@@ -130,8 +131,9 @@ class DeliveryOrderService
             $salesOrder->loadMissing('lines');
             $requestedLines = (array) ($overrides['lines'] ?? []);
             $requested = collect($requestedLines)->keyBy(fn (array $line) => (string) ($line['sales_order_line_id'] ?? $line['source_line_id'] ?? ''));
-            $lines = $salesOrder->lines->map(function ($line) use ($requested, $requestedLines): ?array {
-                $remaining = max(0, (float) $line->quantity - (float) $line->delivered_quantity);
+            $billed = OrderMovementGuard::directlyBilled(OrderMovementGuard::SALES, $salesOrder->lines->modelKeys());
+            $lines = $salesOrder->lines->map(function ($line) use ($requested, $requestedLines, $billed): ?array {
+                $remaining = max(0, (float) $line->quantity - (float) $line->delivered_quantity - ($billed[$line->id] ?? 0.0));
                 if ($remaining <= 0 || ($requestedLines !== [] && ! $requested->has((string) $line->id))) {
                     return null;
                 }
@@ -143,7 +145,9 @@ class DeliveryOrderService
                 return ['sales_order_line_id' => $line->id, 'product_id' => $line->product_id, 'product_code' => $line->product_code, 'description' => $line->description, 'quantity' => $quantity, 'unit_id' => $line->unit_id, 'warehouse_id' => $line->warehouse_id, 'department_id' => $line->department_id, 'project_id' => $line->project_id, 'source_line_type' => 'sales_order_line', 'source_line_id' => $line->id, 'sort_order' => $line->sort_order];
             })->filter()->values()->toArray();
             if ($lines === []) {
-                throw ApiException::make('SALES_ORDER_ALREADY_DELIVERED', 'Sales order has no remaining quantity to deliver.', 422);
+                throw $billed !== []
+                    ? OrderMovementGuard::alreadyBilled(OrderMovementGuard::SALES)
+                    : ApiException::make('SALES_ORDER_ALREADY_DELIVERED', 'Pesanan penjualan sudah dikirim seluruhnya, tidak ada sisa barang yang bisa dikirim.', 422);
             }
 
             return $this->create(array_merge([
@@ -389,11 +393,19 @@ class DeliveryOrderService
      */
     private function validateRemainingQuantities(array $lines): void
     {
+        // Kunci dulu baris pesanannya: faktur langsung yang diposting bersamaan harus sudah terhitung.
+        $orderLineIds = SalesOrderLine::query()->whereKey(array_values(array_filter(array_column($lines, 'sales_order_line_id'))))->orderBy('id')->lockForUpdate()->pluck('id')->all();
+        $billed = OrderMovementGuard::directlyBilled(OrderMovementGuard::SALES, $orderLineIds);
         foreach ($lines as $line) {
             if (empty($line['sales_order_line_id'])) {
                 continue;
             } $orderLine = SalesOrderLine::query()->lockForUpdate()->findOrFail((int) $line['sales_order_line_id']);
-            if ((float) $line['quantity'] > (float) $orderLine->quantity - (float) $orderLine->delivered_quantity) {
+            $remaining = (float) $orderLine->quantity - (float) $orderLine->delivered_quantity;
+            $direct = $billed[$orderLine->id] ?? 0.0;
+            if ($direct > 0 && (float) $line['quantity'] > round($remaining - $direct, 4)) {
+                throw OrderMovementGuard::alreadyBilled(OrderMovementGuard::SALES);
+            }
+            if ((float) $line['quantity'] > $remaining) {
                 throw ApiException::make('DELIVERY_QUANTITY_EXCEEDS_REMAINING', 'Jumlah yang dikirim melebihi sisa pesanan penjualan. Tulis kelebihannya di baris baru.', 422);
             }
         }

@@ -25,6 +25,7 @@ use App\Shared\Audit\AuditLogService;
 use App\Shared\DocumentNumbering\DocumentNumberService;
 use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
+use App\Shared\SourceDocument\OrderMovementGuard;
 use App\Shared\SourceDocument\SourceLineLinks;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\DocumentLock;
@@ -105,6 +106,7 @@ class VendorBillService
         $this->ensureVendorExists((int) $data['vendor_id']);
         app(BusinessReferenceValidator::class)->paymentTerm(isset($data['payment_term_id']) ? (int) $data['payment_term_id'] : null);
         $data = $this->paymentTermDueDateService->apply($data, 'bill_date', (int) $data['vendor_id']);
+        OrderMovementGuard::assertCanBillFromOrder(OrderMovementGuard::PURCHASE, $data);
 
         return DB::connection('tenant')->transaction(function () use ($company, $data, $options) {
             $data = $this->withUniqueVendorInvoiceNumber($data, (int) $data['vendor_id'], null);
@@ -447,6 +449,7 @@ class VendorBillService
             DocumentLock::source(GoodsReceipt::class, $bill->goods_receipt_id, 'Penerimaan barang');
             $this->validateSourceRemainingQuantities($bill);
             if (! $bill->goods_receipt_id) {
+                OrderMovementGuard::assertNotMoved(OrderMovementGuard::PURCHASE, (int) $bill->id, $bill->lines);
                 $this->validateStockWarehousesForPurchaseLines($bill->lines->toArray());
             }
             $requestedDepositAmount = min((float) ($appliedVendorDepositAmount ?? $bill->applied_vendor_deposit_amount), (float) $bill->grand_total);

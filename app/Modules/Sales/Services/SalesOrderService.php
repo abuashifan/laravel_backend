@@ -14,6 +14,7 @@ use App\Shared\Audit\AuditLogService;
 use App\Shared\DocumentNumbering\DocumentNumberService;
 use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
+use App\Shared\SourceDocument\OrderMovementGuard;
 use App\Shared\SourceDocument\SourceLineLinks;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
@@ -94,6 +95,9 @@ class SalesOrderService
     private function withEditableFlag(SalesOrder $order): SalesOrder
     {
         $order->setAttribute('is_editable', $this->isEditable($order));
+        $taken = OrderMovementGuard::taken(OrderMovementGuard::SALES, $order->lines->modelKeys());
+        $order->setAttribute('can_invoice_directly', OrderMovementGuard::movementNumbers(OrderMovementGuard::SALES, (int) $order->id) === []);
+        $order->setAttribute('can_deliver', $order->lines->contains(fn ($line): bool => round((float) $line->quantity - (float) $line->delivered_quantity - ($taken[$line->id] ?? 0.0), 4) > 0));
 
         return $order;
     }

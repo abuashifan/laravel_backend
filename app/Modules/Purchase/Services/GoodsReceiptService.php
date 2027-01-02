@@ -17,6 +17,7 @@ use App\Shared\Audit\AuditLogService;
 use App\Shared\DocumentNumbering\DocumentNumberService;
 use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
+use App\Shared\SourceDocument\OrderMovementGuard;
 use App\Shared\SourceDocument\SourceLineLinks;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
@@ -133,8 +134,9 @@ class GoodsReceiptService
                 throw ApiException::make('SOURCE_NOT_CONVERTIBLE', 'Purchase order is not available for conversion.', 422);
             }
             $purchaseOrder->loadMissing('lines');
-            $lines = $overrides['lines'] ?? $purchaseOrder->lines->map(function ($line): array {
-                $remaining = max(0, (float) $line->quantity - (float) $line->received_quantity);
+            $billed = OrderMovementGuard::directlyBilled(OrderMovementGuard::PURCHASE, $purchaseOrder->lines->modelKeys());
+            $lines = $overrides['lines'] ?? $purchaseOrder->lines->map(function ($line) use ($billed): array {
+                $remaining = max(0, (float) $line->quantity - (float) $line->received_quantity - ($billed[$line->id] ?? 0.0));
 
                 return [
                     'purchase_order_line_id' => $line->id,
@@ -153,7 +155,9 @@ class GoodsReceiptService
             })->filter(fn (array $line): bool => (float) $line['quantity'] > 0)->values()->toArray();
 
             if ($lines === []) {
-                throw ApiException::make('PURCHASE_ORDER_ALREADY_RECEIVED', 'Pesanan pembelian sudah diterima seluruhnya, tidak ada sisa barang yang bisa diterima.', 422);
+                throw $billed !== []
+                    ? OrderMovementGuard::alreadyBilled(OrderMovementGuard::PURCHASE)
+                    : ApiException::make('PURCHASE_ORDER_ALREADY_RECEIVED', 'Pesanan pembelian sudah diterima seluruhnya, tidak ada sisa barang yang bisa diterima.', 422);
             }
 
             return $this->create(array_merge([
@@ -445,12 +449,19 @@ class GoodsReceiptService
 
     private function validateRemainingQuantities(GoodsReceipt $goodsReceipt): void
     {
+        // Kunci dulu baris pesanannya: faktur langsung yang diposting bersamaan harus sudah terhitung.
+        $orderLineIds = PurchaseOrderLine::query()->whereKey($goodsReceipt->lines->pluck('purchase_order_line_id')->filter()->values()->all())->orderBy('id')->lockForUpdate()->pluck('id')->all();
+        $billed = OrderMovementGuard::directlyBilled(OrderMovementGuard::PURCHASE, $orderLineIds);
         foreach ($goodsReceipt->lines as $line) {
             if (! $line->purchase_order_line_id) {
                 continue;
             }
             $orderLine = PurchaseOrderLine::query()->lockForUpdate()->findOrFail($line->purchase_order_line_id);
             $remaining = (float) $orderLine->quantity - (float) $orderLine->received_quantity;
+            $direct = $billed[$orderLine->id] ?? 0.0;
+            if ($direct > 0 && (float) $line->quantity > round($remaining - $direct, 4)) {
+                throw OrderMovementGuard::alreadyBilled(OrderMovementGuard::PURCHASE);
+            }
             if ((float) $line->quantity > $remaining) {
                 throw ApiException::make('GOODS_RECEIPT_QUANTITY_EXCEEDS_REMAINING', 'Jumlah yang diterima melebihi sisa pesanan pembelian. Tulis kelebihannya di baris baru.', 422);
             }

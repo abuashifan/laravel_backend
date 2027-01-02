@@ -23,6 +23,8 @@ class SalesWorkflowIntegrationTest extends SalesTestCase
         $order = $this->postJson('/api/sales/orders/from-quotation/'.$quotation['id'], [], $ctx['headers'])->assertStatus(201)->json('data');
         $delivery = $this->postJson('/api/sales/delivery-orders/from-sales-order/'.$order['id'], [], $ctx['headers'])->assertStatus(201)->json('data');
         $proforma = $this->postJson('/api/sales/proformas/from-sales-order/'.$order['id'], [], $ctx['headers'])->assertStatus(201)->json('data');
+        // Selama pengirimannya berlaku, pesanan hanya bisa difaktur dari pengiriman itu.
+        $this->patchJson('/api/sales/delivery-orders/'.$delivery['id'].'/cancel', ['reason' => 'batal'], $ctx['headers'])->assertOk();
         $invoice = $this->postJson('/api/sales/invoices/from-proforma/'.$proforma['id'], [], $ctx['headers'])->assertStatus(201)->json('data');
 
         $this->patchJson('/api/sales/invoices/'.$invoice['id'].'/post', [], $ctx['headers'])->assertStatus(200)->assertJsonPath('data.status', 'posted');
