@@ -188,7 +188,7 @@ class FixedAssetOpeningImportTest extends TestCase
 
         $uuid = $this->uploadAndMap($ctx, [
             $this->headers(),
-            ['Laptop', 'IT_EQUIP', '01/01/2024', '10000000', '0', '0', '7', '1', '', '', '', ''],
+            ['Laptop', 'IT_EQUIP', '01/01/2024', '10000000', '0', '0', '51', '1', '', '', '', ''],
         ], expectedFailedRows: 1);
 
         $this->assertArrayHasKey('useful_life_years', $this->firstRowErrors($uuid));

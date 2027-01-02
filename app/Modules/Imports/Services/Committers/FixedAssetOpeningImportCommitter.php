@@ -43,9 +43,6 @@ class FixedAssetOpeningImportCommitter implements ImportProfileCommitter, Provid
 {
     use Concerns\NormalizesImportDates;
 
-    /** Sejajar dengan aturan `in:` di `StoreFixedAssetRequest`. */
-    private const ALLOWED_USEFUL_LIFE_YEARS = [4, 8, 10, 16, 20];
-
     /** Tanggal saldo awal perusahaan, di-cache: warnRow() dipanggil per baris. */
     private ?string $openingDate = null;
 
@@ -170,8 +167,8 @@ class FixedAssetOpeningImportCommitter implements ImportProfileCommitter, Provid
 
         // ── Useful Life Years ───────────────────────────────────────────
         if ($life !== '') {
-            if (! ctype_digit($life) || ! in_array((int) $life, self::ALLOWED_USEFUL_LIFE_YEARS, true)) {
-                $errors['useful_life_years'][] = 'Useful Life Years hanya boleh '.implode(', ', self::ALLOWED_USEFUL_LIFE_YEARS).' (kelompok masa manfaat pajak).';
+            if (! ctype_digit($life) || (int) $life < 1 || (int) $life > FixedAsset::MAX_USEFUL_LIFE_YEARS) {
+                $errors['useful_life_years'][] = 'Useful Life Years harus angka bulat 1 sampai '.FixedAsset::MAX_USEFUL_LIFE_YEARS.'.';
             }
         }
 

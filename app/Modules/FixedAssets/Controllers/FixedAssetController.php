@@ -8,6 +8,7 @@ use App\Modules\FixedAssets\Requests\CapitalizeFixedAssetRequest;
 use App\Modules\FixedAssets\Requests\DisposeFixedAssetRequest;
 use App\Modules\FixedAssets\Requests\StoreFixedAssetRequest;
 use App\Modules\FixedAssets\Requests\UpdateFixedAssetRequest;
+use App\Modules\FixedAssets\Services\AssetPurchaseLineService;
 use App\Modules\FixedAssets\Services\FixedAssetService;
 use App\Shared\Api\ApiResponse;
 use App\Shared\Api\ResolvesAdjacentRecords;
@@ -29,6 +30,14 @@ class FixedAssetController extends Controller
     public function index(Request $request): JsonResponse
     {
         return $this->successResponse($this->service->list($request->query()), 'Fixed assets retrieved successfully');
+    }
+
+    /** Pembelian aset yang belum menjadi kartu aset aktif; bisa disaring per Faktur Pembelian. */
+    public function pendingPurchases(Request $request, AssetPurchaseLineService $purchases): JsonResponse
+    {
+        $data = $request->validate(['vendor_bill_id' => ['nullable', 'integer']]);
+
+        return $this->successResponse($purchases->pending(isset($data['vendor_bill_id']) ? (int) $data['vendor_bill_id'] : null), 'Pending asset purchases retrieved successfully');
     }
 
     public function store(StoreFixedAssetRequest $request): JsonResponse

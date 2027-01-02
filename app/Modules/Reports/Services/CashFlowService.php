@@ -117,8 +117,7 @@ class CashFlowService
     /**
      * Classify period cash flows into operating / investing / financing / unclassified
      * by looking at the cash_flow_section of contra (non-cash) accounts in each JE.
-     * For compound JEs with mixed sections, cash is attributed proportionally by
-     * contra-side amounts.
+     * For compound JEs with mixed sections, see CashFlowAllocation.
      *
      * @param  int[]  $cashAccountIds
      * @return array<string,array{cash_in:float,cash_out:float,net:float}>
@@ -129,7 +128,7 @@ class CashFlowService
      * membawanya) diberi bawaan dari tipenya, supaya laporan tidak jatuh
      * seluruhnya ke "Tidak Terklasifikasi":
      *   pendapatan/beban, aset & kewajiban lancar -> operasi
-     *   akun aset tetap (dipakai kategori aset tetap) -> investasi
+     *   akun aset tetap dan perantaranya (dipakai kategori aset tetap) -> investasi
      *   ekuitas -> pendanaan
      */
     public static function sectionSql(string $alias = 'coa'): string
@@ -138,6 +137,8 @@ class CashFlowService
             ." WHEN {$alias}.account_type IN ('revenue', 'expense') THEN 'operating'"
             ." WHEN {$alias}.account_type = 'equity' THEN 'financing'"
             ." WHEN {$alias}.id IN (SELECT asset_account_id FROM fixed_asset_categories WHERE asset_account_id IS NOT NULL) THEN 'investing'"
+            ." WHEN {$alias}.id IN (SELECT clearing_account_id FROM fixed_asset_categories WHERE clearing_account_id IS NOT NULL) THEN 'investing'"
+            ." WHEN {$alias}.id IN (SELECT account_id FROM account_mappings WHERE mapping_key = 'fixed_assets.clearing') THEN 'investing'"
             ." WHEN {$alias}.account_type IN ('asset', 'liability') THEN 'operating'"
             ." ELSE 'unclassified' END)";
     }
@@ -161,8 +162,8 @@ class CashFlowService
             ->whereIn('jel.account_id', $cashAccountIds)
             ->whereDate('je.journal_date', '>=', $start)
             ->whereDate('je.journal_date', '<=', $end)
-            ->selectRaw('je.id as je_id, SUM(jel.debit) as total_debit, SUM(jel.credit) as total_credit')
-            ->groupBy('je.id')
+            ->selectRaw('je.id as je_id, je.source_type, je.source_id, SUM(jel.debit) as total_debit, SUM(jel.credit) as total_credit')
+            ->groupBy('je.id', 'je.source_type', 'je.source_id')
             ->get();
 
         if ($cashJeQuery->isEmpty()) {
@@ -172,26 +173,24 @@ class CashFlowService
         $cashJeMap = $cashJeQuery->keyBy('je_id');
         $jeIds = $cashJeMap->keys()->all();
 
-        // Step 2: non-cash lines from those JEs, grouped by JE + section
+        // Step 2: non-cash lines from those JEs, grouped by JE + account
         $contraRows = DB::connection('tenant')
             ->table('journal_entry_lines as jel')
             ->join('chart_of_accounts as coa', 'coa.id', '=', 'jel.account_id')
             ->whereIn('jel.journal_entry_id', $jeIds)
             ->whereNotIn('jel.account_id', $cashAccountIds)
-            ->selectRaw('jel.journal_entry_id as je_id, '.self::sectionSql().' as section, SUM(jel.debit + jel.credit) as weight')
-            ->groupBy('jel.journal_entry_id', 'section')
+            ->selectRaw('jel.journal_entry_id as je_id, '.self::sectionSql().' as section, SUM(jel.debit + jel.credit) as weight, SUM(jel.debit) as debit_sum, SUM(jel.credit) as credit_sum')
+            ->groupBy('jel.journal_entry_id', 'jel.account_id', 'section')
             ->get();
 
         // Index by je_id
         $contraByJe = [];
         foreach ($contraRows as $row) {
-            $contraByJe[(int) $row->je_id][] = [
-                'section' => (string) $row->section,
-                'weight' => (float) $row->weight,
-            ];
+            $contraByJe[(int) $row->je_id][] = $row;
         }
+        $purchases = CashFlowAllocation::purchaseRows($cashJeQuery);
 
-        // Step 3: proportionally attribute each JE's cash to its sections
+        // Step 3: attribute each JE's cash to its sections (rules: CashFlowAllocation)
         foreach ($cashJeMap as $jeId => $je) {
             $cashIn = (float) $je->total_debit;
             $cashOut = (float) $je->total_credit;
@@ -207,19 +206,18 @@ class CashFlowService
                 continue;
             }
 
-            $totalWeight = (float) array_sum(array_column($contras, 'weight'));
+            $inShares = CashFlowAllocation::directionalShares($contras, 'in');
+            $outShares = CashFlowAllocation::directionalShares($contras, 'out');
 
-            foreach ($contras as $c) {
-                $section = $c['section'];
-                $proportion = $totalWeight > 0 ? $c['weight'] / $totalWeight : 1.0 / count($contras);
-
-                if (! isset($sections[$section])) {
-                    $sections[$section] = $empty();
+            foreach ($contras as $i => $c) {
+                foreach (CashFlowAllocation::sections($je->source_type, (string) $c->section, $purchases[(int) $jeId] ?? []) as $section => $portion) {
+                    $in = $cashIn * $inShares[$i] * $portion;
+                    $out = $cashOut * $outShares[$i] * $portion;
+                    $sections[$section] ??= $empty();
+                    $sections[$section]['cash_in'] += $in;
+                    $sections[$section]['cash_out'] += $out;
+                    $sections[$section]['net'] += $in - $out;
                 }
-
-                $sections[$section]['cash_in'] += $cashIn * $proportion;
-                $sections[$section]['cash_out'] += $cashOut * $proportion;
-                $sections[$section]['net'] += ($cashIn - $cashOut) * $proportion;
             }
         }
 

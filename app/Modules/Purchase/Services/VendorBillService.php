@@ -176,6 +176,7 @@ class VendorBillService
             (string) $bill->status,
             $this->dependents($bill),
             $bill->bill_date?->toDateString(),
+            TransactionPolicyService::UNPOSTED_STATUSES,
         );
 
         if ($bill->status === 'draft') {
@@ -189,7 +190,7 @@ class VendorBillService
 
             // Dimuat ulang: hasil updateDraft membawa atribut tampilan
             // (ringkasan deposit) yang bukan kolom dan akan ikut tersimpan.
-            return $wasPosted ? $this->post(VendorBill::query()->findOrFail($bill->id)) : $bill;
+            return $wasPosted ? $this->repost(VendorBill::query()->findOrFail($bill->id)) : $bill;
         });
     }
 
@@ -206,6 +207,7 @@ class VendorBillService
                 (string) $bill->status,
                 $this->dependents($bill),
                 $bill->bill_date?->toDateString(),
+                TransactionPolicyService::UNPOSTED_STATUSES,
             );
 
             $reason = trim((string) $reason);
@@ -416,6 +418,8 @@ class VendorBillService
             if ($bill->status !== 'draft') {
                 throw ApiException::make('INVALID_VENDOR_BILL_STATUS', 'Invalid vendor bill status transition.', 422);
             }
+            $this->guardDate((string) $bill->bill_date);
+
             $bill->status = 'approved';
             $bill->approved_by = auth()->id();
             $bill->approved_at = now();
@@ -431,6 +435,7 @@ class VendorBillService
             if (! in_array($bill->status, ['draft', 'approved'], true)) {
                 throw ApiException::make('INVALID_VENDOR_BILL_STATUS', 'Vendor bill cannot be posted from current status.', 422);
             }
+            $this->changePolicy()->assertApprovedBeforePost((string) $bill->status);
             $this->guardDate((string) $bill->bill_date);
 
             if ((float) $bill->tax_total > 0) {
@@ -476,7 +481,9 @@ class VendorBillService
                 throw ApiException::make('VENDOR_BILL_ALREADY_VOID', 'Vendor bill already void.', 422);
             }
             $reason = $this->voidEffectService->requireReason($reason);
-            $this->guardDate((string) $bill->bill_date, 'void');
+            if (! in_array($bill->status, TransactionPolicyService::UNPOSTED_STATUSES, true)) {
+                $this->guardDate((string) $bill->bill_date, 'void');
+            }
             $paymentIds = VendorPaymentLine::query()->where('vendor_bill_id', $bill->id)->select('vendor_payment_id');
             if (VendorPayment::query()->where('status', 'posted')->where(fn ($q) => $q->where('vendor_bill_id', $bill->id)->orWhereIn('id', $paymentIds))->exists()) {
                 throw ApiException::make('VENDOR_BILL_HAS_PAYMENT', 'Void posted vendor payments before voiding this bill.', 422);
@@ -570,6 +577,17 @@ class VendorBillService
         $bill->save();
 
         $this->auditPurchase($this->auditLogService, 'vendor_bill.reopened', $bill, 'bill_number', ['reason' => $reason]);
+    }
+
+    /** Posting ulang setelah diedit. Sudah pernah lolos approval, jadi tidak meminta approval lagi. */
+    private function repost(VendorBill $bill): VendorBill
+    {
+        if ($this->changePolicy()->approvalRequired()) {
+            $bill->status = 'approved';
+            $bill->save();
+        }
+
+        return $this->post($bill);
     }
 
     private function changePolicy(): TransactionPolicyService

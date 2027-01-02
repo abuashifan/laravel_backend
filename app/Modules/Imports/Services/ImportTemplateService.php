@@ -17,7 +17,7 @@ class ImportTemplateService
      * contoh. Nama berkas sengaja tanpa ekstensi -- `ExcelExportService`
      * yang menambahkan `.xlsx` saat men-stream.
      *
-     * @return array{filename:string, headers:list<string>, rows:list<list<string>>, fields:list<string>, reference:list<array{field:?string, title:string, headers:list<string>, rows:list<list<string>>}>, enums:array<string, list<string>>}
+     * @return array{filename:string, headers:list<string>, rows:list<list<string>>, fields:list<string>, reference:list<array{field:?string, title:string, headers:list<string>, rows:list<list<string>>}>}
      */
     public function template(string $profile): array
     {
@@ -41,7 +41,6 @@ class ImportTemplateService
             'fields' => (array) ($profileConfig['fields'] ?? []),
             'rows' => $rows,
             'reference' => $this->reference($profile),
-            'enums' => $this->enums($profile),
         ];
     }
 
@@ -101,22 +100,6 @@ class ImportTemplateService
                     ->map(fn (ChartOfAccount $account): array => [(string) $account->account_code, (string) $account->account_name])
                     ->all()),
             ])),
-            default => [],
-        };
-    }
-
-    /**
-     * Pilihan tetap yang tidak perlu master data — cukup ditulis langsung ke
-     * aturan validasi sel.
-     *
-     * @return array<string, list<string>>
-     */
-    private function enums(string $profile): array
-    {
-        return match ($profile) {
-            // Kelompok masa manfaat pajak. Sejajar dengan aturan `in:` di
-            // `StoreFixedAssetRequest` dan `FixedAssetOpeningImportCommitter`.
-            'fixed_asset_opening' => ['useful_life_years' => ['4', '8', '10', '16', '20']],
             default => [],
         };
     }

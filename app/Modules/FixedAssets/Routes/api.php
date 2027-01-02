@@ -18,6 +18,8 @@ Route::middleware(['auth:sanctum', 'company.access'])->prefix('fixed-assets')->g
     // Harus sebelum `/{id}` supaya "adjacent" tidak tertangkap sebagai id.
     Route::get('/adjacent', [FixedAssetController::class, 'adjacent'])
         ->middleware('permission:fixed_assets.assets.view');
+    Route::get('/pending-purchases', [FixedAssetController::class, 'pendingPurchases'])
+        ->middleware('permission:fixed_assets.assets.view');
     Route::post('/', [FixedAssetController::class, 'store'])
         ->middleware('permission:fixed_assets.assets.create');
 

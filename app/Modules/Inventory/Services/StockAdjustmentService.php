@@ -176,6 +176,7 @@ class StockAdjustmentService
             (string) $adjustment->status,
             $this->dependents($adjustment),
             $adjustment->adjustment_date?->toDateString(),
+            TransactionPolicyService::UNPOSTED_STATUSES,
         );
 
         if ($adjustment->status === 'draft') {
@@ -233,6 +234,7 @@ class StockAdjustmentService
                 (string) $adjustment->status,
                 $this->dependents($adjustment),
                 $adjustment->adjustment_date?->toDateString(),
+                TransactionPolicyService::UNPOSTED_STATUSES,
             );
 
             $reason = trim((string) $reason);
@@ -273,6 +275,7 @@ class StockAdjustmentService
             if ($adjustment->status !== 'draft') {
                 throw ApiException::make('INVALID_STOCK_ADJUSTMENT_STATUS', 'Invalid stock adjustment status transition.', 422);
             }
+            $this->movementValidation->validatePeriodNotLocked((string) $adjustment->adjustment_date);
 
             $adjustment->status = 'approved';
             $adjustment->approved_by = auth()->id();
@@ -387,9 +390,9 @@ class StockAdjustmentService
             if ($reason === '') {
                 throw ApiException::make('VALIDATION_ERROR', 'Void reason is required.', 422, ['reason' => ['Void reason is required.']]);
             }
-            $this->movementValidation->validatePeriodNotLocked((string) $adjustment->adjustment_date);
 
             if ($adjustment->status === 'posted') {
+                $this->movementValidation->validatePeriodNotLocked((string) $adjustment->adjustment_date);
                 $this->reverseMovements($adjustment, $reason);
             }
 

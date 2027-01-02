@@ -2,6 +2,7 @@
 
 namespace App\Modules\FixedAssets\Requests;
 
+use App\Modules\FixedAssets\Models\FixedAsset;
 use App\Shared\Rules\PostableAccount;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
@@ -20,7 +21,7 @@ class StoreFixedAssetCategoryRequest extends FormRequest
             'name' => ['required', 'string', 'max:255'],
             'asset_class' => ['required', 'in:tangible,intangible'],
             'depreciation_type' => ['required', 'in:depreciation,amortization,none,impairment_only'],
-            'default_useful_life_years' => ['nullable', 'integer', 'in:4,8,10,16,20'],
+            'default_useful_life_years' => ['nullable', 'integer', 'between:1,'.FixedAsset::MAX_USEFUL_LIFE_YEARS],
             'asset_account_id' => $this->accountRule('asset'),
             'accumulated_depreciation_account_id' => $this->accountRule('asset'),
             'depreciation_expense_account_id' => $this->accountRule('expense'),

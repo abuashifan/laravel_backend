@@ -89,14 +89,13 @@ class ExcelExportService
      * Sheet data WAJIB indeks 0 — `XlsxSpreadsheetReader` membaca sheet
      * pertama, bukan sheet yang kebetulan aktif.
      *
-     * @param  array{filename:string, headers:list<string>, rows:list<list<string>>, fields?:list<string>, reference?:list<array{field:?string, title:string, headers:list<string>, rows:list<list<string>>}>, enums?:array<string, list<string>>}  $template
+     * @param  array{filename:string, headers:list<string>, rows:list<list<string>>, fields?:list<string>, reference?:list<array{field:?string, title:string, headers:list<string>, rows:list<list<string>>}>}  $template
      */
     public function downloadTemplate(array $template): StreamedResponse
     {
         $headers = array_values((array) $template['headers']);
         $fields = array_values((array) ($template['fields'] ?? []));
         $reference = (array) ($template['reference'] ?? []);
-        $enums = (array) ($template['enums'] ?? []);
 
         $spreadsheet = new Spreadsheet;
         $sheet = $spreadsheet->getActiveSheet();
@@ -129,12 +128,6 @@ class ExcelExportService
         }
 
         $sources = $this->writeReferenceSheet($spreadsheet, $reference);
-
-        foreach ($enums as $field => $values) {
-            // Daftar harfiah dibatasi 255 karakter oleh format xlsx; daftar
-            // sepanjang itu memang tempatnya di sheet Referensi.
-            $sources[$field] = '"'.implode(',', (array) $values).'"';
-        }
 
         foreach ($sources as $field => $formula) {
             $columnIndex = array_search($field, $fields, true);

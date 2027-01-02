@@ -36,6 +36,7 @@ class FixedAssetService
         private readonly AuditLogService $auditLogService,
         private readonly TransactionDateGuardService $dateGuardService,
         private readonly BudgetWarningService $budgetWarning,
+        private readonly AssetPurchaseLineService $purchaseLines,
     ) {}
 
     public function categories(array $filters = []): Collection
@@ -120,10 +121,9 @@ class FixedAssetService
     public function create(array $data): FixedAsset
     {
         $category = FixedAssetCategory::query()->findOrFail((int) $data['fixed_asset_category_id']);
-        $payload = $this->assetPayload($data, $category);
 
-        return DB::connection('tenant')->transaction(function () use ($payload) {
-            $asset = FixedAsset::query()->create($payload);
+        return DB::connection('tenant')->transaction(function () use ($data, $category) {
+            $asset = FixedAsset::query()->create($this->assetPayload($this->withPurchaseLine($data), $category));
             $this->transaction($asset, 'acquisition', (string) $asset->acquisition_date?->toDateString(), (float) $asset->acquisition_cost, (float) $asset->quantity, [
                 'source_type' => $asset->source_type,
                 'source_id' => $asset->source_id,
@@ -464,6 +464,9 @@ class FixedAssetService
                 ? FixedAssetCategory::query()->findOrFail((int) $data['fixed_asset_category_id'])
                 : $asset->category;
 
+            if ($asset->status === 'draft') {
+                $data = $this->withPurchaseLine($data, $asset);
+            }
             $merged = array_merge($asset->toArray(), $data);
 
             // Aset yang akumulasinya dititipkan ke sistem harus tetap begitu
@@ -518,12 +521,10 @@ class FixedAssetService
             }
 
             $asset->loadMissing('category');
-            $sourceLine = $this->lockSourceVendorBillLine($asset, $data);
-            if ($sourceLine) {
-                $remaining = round((float) $sourceLine->subtotal_after_discount - (float) $sourceLine->capitalized_amount, 2);
-                if ($amount > $remaining) {
-                    throw ApiException::make('CAPITALIZATION_EXCEEDS_SOURCE_LINE', 'Capitalization amount exceeds remaining vendor bill line amount.', 422);
-                }
+            $sourceLineId = $data['source_line_id'] ?? AssetPurchaseLineService::lineIdOf($asset);
+            $sourceLine = $sourceLineId ? $this->purchaseLines->lock((int) $sourceLineId) : null;
+            if ($sourceLine && $amount > $this->purchaseLines->remaining($sourceLine)) {
+                throw ApiException::make('CAPITALIZATION_EXCEEDS_SOURCE_LINE', 'Nilai aset melebihi sisa nilai di baris Faktur Pembelian asalnya. Bisa jadi pembelian ini sudah dikapitalisasi.', 422);
             }
             $assetNumber = $asset->asset_number ?: $this->documentNumberService->generate($company, DocumentType::FIXED_ASSET, $date);
             $journal = $this->journal($date, 'Fixed asset capitalization '.$assetNumber, 'fixed_asset_capitalization', $asset->id, $assetNumber, [
@@ -539,13 +540,14 @@ class FixedAssetService
                 'asset_number' => $assetNumber,
                 'status' => $asset->service_start_date ? 'active' : 'capitalized',
                 'capitalized_at' => now(),
+                ...($sourceLine ? $this->purchaseSource($sourceLine, $asset->metadata) : []),
             ])->save();
 
             $asset->acquisitions()->create([
-                'source_type' => $data['source_type'] ?? $asset->source_type,
-                'source_id' => $data['source_id'] ?? $asset->source_id,
-                'source_line_id' => $data['source_line_id'] ?? null,
-                'vendor_id' => $data['vendor_id'] ?? null,
+                'source_type' => $sourceLine ? $asset->source_type : ($data['source_type'] ?? $asset->source_type),
+                'source_id' => $sourceLine ? $asset->source_id : ($data['source_id'] ?? $asset->source_id),
+                'source_line_id' => $sourceLine?->id,
+                'vendor_id' => $sourceLine?->bill?->vendor_id ?? $data['vendor_id'] ?? null,
                 'acquisition_date' => $asset->acquisition_date,
                 'quantity' => $asset->quantity,
                 'amount' => $asset->acquisition_cost,
@@ -1110,24 +1112,43 @@ class FixedAssetService
         return Carbon::parse((string) $asset->disposed_at)->format('Y-m') <= $period;
     }
 
-    private function lockSourceVendorBillLine(FixedAsset $asset, array $data): ?VendorBillLine
+    /**
+     * Hubungkan kartu draf ke baris Faktur Pembelian asalnya (`source_line_id`).
+     * Nilai semua kartu dari satu baris tidak boleh melebihi nilai barisnya.
+     *
+     * @param  array<string,mixed>  $data
+     * @return array<string,mixed>
+     */
+    private function withPurchaseLine(array $data, ?FixedAsset $asset = null): array
     {
-        $sourceType = (string) ($data['source_type'] ?? $asset->source_type ?? '');
-        $sourceLineId = $data['source_line_id'] ?? null;
-
-        if (! in_array($sourceType, ['vendor_bill', 'purchase_invoice'], true) || ! $sourceLineId) {
-            return null;
+        $lineId = $data['source_line_id'] ?? null;
+        unset($data['source_line_id']);
+        if (! $lineId) {
+            return $data;
         }
 
-        $line = VendorBillLine::query()->lockForUpdate()->find((int) $sourceLineId);
-        if (! $line) {
-            throw ApiException::make('SOURCE_VENDOR_BILL_LINE_NOT_FOUND', 'Source vendor bill line was not found.', 422);
-        }
-        if ((string) $line->line_classification !== 'fixed_asset') {
-            throw ApiException::make('SOURCE_LINE_NOT_FIXED_ASSET', 'Source vendor bill line is not classified as fixed asset.', 422);
+        $line = $this->purchaseLines->lock((int) $lineId);
+        $available = round($this->purchaseLines->remaining($line) - $this->purchaseLines->draftAmount($line, $asset?->id), 2);
+        if ((float) ($data['acquisition_cost'] ?? $asset?->acquisition_cost ?? 0) > $available) {
+            throw ApiException::make('ASSET_COST_EXCEEDS_SOURCE_LINE', 'Nilai perolehan melebihi sisa nilai di baris Faktur Pembelian asalnya.', 422, [
+                'acquisition_cost' => ['Paling banyak '.number_format($available, 2, ',', '.').' dari faktur ini.'],
+            ]);
         }
 
-        return $line;
+        return array_merge($data, $this->purchaseSource($line, $data['metadata'] ?? $asset?->metadata));
+    }
+
+    /**
+     * @param  array<string,mixed>|null  $metadata
+     * @return array{source_type:string,source_id:int,metadata:array<string,mixed>}
+     */
+    private function purchaseSource(VendorBillLine $line, ?array $metadata): array
+    {
+        return [
+            'source_type' => AssetPurchaseLineService::SOURCE_TYPE,
+            'source_id' => (int) $line->vendor_bill_id,
+            'metadata' => [...($metadata ?? []), 'source_line_id' => (int) $line->id],
+        ];
     }
 
     private function transaction(FixedAsset $asset, string $type, string $date, float $amount, ?float $quantity = null, array $extra = []): void
