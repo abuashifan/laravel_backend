@@ -14,6 +14,7 @@ use App\Shared\Audit\AuditLogService;
 use App\Shared\DocumentNumbering\DocumentNumberService;
 use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
+use App\Shared\SourceDocument\SourceLineLinks;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
 use App\Shared\TransactionLifecycle\DocumentLock;
@@ -153,7 +154,7 @@ class SalesOrderService
 
             // Dicek ulang di dalam transaksi: dokumen turunan bisa saja dibuat sejak pengecekan pertama.
             $this->guardEditable($order);
-            $lines = $this->normalizeLines((array) ($data['lines'] ?? $order->lines()->get()->toArray()), fn (array $line): array => ['quotation_line_id' => $line['quotation_line_id'] ?? null]);
+            $lines = $this->normalizeLines(isset($data['lines']) ? SourceLineLinks::keep((array) $data['lines'], $order->lines()->get()) : $order->lines()->get()->toArray(), fn (array $line): array => ['quotation_line_id' => $line['quotation_line_id'] ?? null]);
             $lines = app(TaxService::class)->applyToLines($lines, (bool) ($data['is_taxable'] ?? $order->is_taxable), $data['order_date'] ?? $order->order_date);
             $totals = $this->calculationService->calculateDocument($lines, array_merge($order->toArray(), $data));
             $headerTotals = $totals;

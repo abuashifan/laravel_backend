@@ -24,6 +24,7 @@ use App\Shared\Audit\AuditLogService;
 use App\Shared\DocumentNumbering\DocumentNumberService;
 use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
+use App\Shared\SourceDocument\SourceLineLinks;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\DocumentLock;
 use App\Shared\TransactionLifecycle\PaymentTermDueDateService;
@@ -270,7 +271,7 @@ class SalesInvoiceService
         app(BusinessReferenceValidator::class)->paymentTerm(isset($data['payment_term_id']) ? (int) $data['payment_term_id'] : null);
 
         return DB::connection('tenant')->transaction(function () use ($invoice, $data) {
-            $lines = $this->normalizeLines((array) ($data['lines'] ?? $invoice->lines()->get()->toArray()), fn (array $line): array => [
+            $lines = $this->normalizeLines(isset($data['lines']) ? SourceLineLinks::keep((array) $data['lines'], $invoice->lines()->get()) : $invoice->lines()->get()->toArray(), fn (array $line): array => [
                 'sales_order_line_id' => $line['sales_order_line_id'] ?? null,
                 'delivery_order_line_id' => $line['delivery_order_line_id'] ?? null,
                 'proforma_invoice_line_id' => $line['proforma_invoice_line_id'] ?? null,
@@ -969,7 +970,7 @@ class SalesInvoiceService
             }
             $quantity = $requestedLines === [] ? $remaining : (float) ($requested->get((string) $line->id)['quantity'] ?? 0);
             if ($quantity <= 0 || $quantity > $remaining) {
-                throw ApiException::make('INVOICE_QUANTITY_EXCEEDS_REMAINING', 'Invoice quantity exceeds remaining sales order quantity.', 422);
+                throw ApiException::make('INVOICE_QUANTITY_EXCEEDS_REMAINING', 'Jumlah di faktur melebihi sisa pesanan penjualan yang belum ditagih.', 422);
             }
 
             return array_merge($line->only([
@@ -1001,7 +1002,7 @@ class SalesInvoiceService
             }
             $quantity = $requestedLines === [] ? $remaining : (float) ($requested->get((string) $line->id)['quantity'] ?? 0);
             if ($quantity <= 0 || $quantity > $remaining) {
-                throw ApiException::make('INVOICE_QUANTITY_EXCEEDS_REMAINING', 'Invoice quantity exceeds remaining delivered quantity.', 422);
+                throw ApiException::make('INVOICE_QUANTITY_EXCEEDS_REMAINING', 'Jumlah di faktur melebihi sisa pengiriman yang belum ditagih.', 422);
             }
             // Pengiriman tanpa Pesanan/Faktur Sementara tidak punya harga: barisnya tetap
             // ditagih dengan harga 0 dan fakturnya tinggal diisi harganya (lihat createFromDeliveryOrder).
@@ -1075,13 +1076,13 @@ class SalesInvoiceService
             if ($line->sales_order_line_id) {
                 $source = SalesOrderLine::query()->lockForUpdate()->findOrFail($line->sales_order_line_id);
                 if ((float) $line->quantity > (float) $source->quantity - (float) $source->invoiced_quantity) {
-                    throw ApiException::make('INVOICE_QUANTITY_EXCEEDS_REMAINING', 'Invoice quantity exceeds remaining sales order quantity.', 422);
+                    throw ApiException::make('INVOICE_QUANTITY_EXCEEDS_REMAINING', 'Jumlah di faktur melebihi sisa pesanan penjualan yang belum ditagih.', 422);
                 }
             }
             if ($line->delivery_order_line_id) {
                 $source = DeliveryOrderLine::query()->lockForUpdate()->findOrFail($line->delivery_order_line_id);
                 if ((float) $line->quantity > (float) $source->quantity - (float) $source->invoiced_quantity) {
-                    throw ApiException::make('INVOICE_QUANTITY_EXCEEDS_REMAINING', 'Invoice quantity exceeds remaining delivered quantity.', 422);
+                    throw ApiException::make('INVOICE_QUANTITY_EXCEEDS_REMAINING', 'Jumlah di faktur melebihi sisa pengiriman yang belum ditagih.', 422);
                 }
             }
         }

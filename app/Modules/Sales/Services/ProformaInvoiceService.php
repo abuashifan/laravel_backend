@@ -12,6 +12,7 @@ use App\Shared\Audit\AuditLogService;
 use App\Shared\DocumentNumbering\DocumentNumberService;
 use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
+use App\Shared\SourceDocument\SourceLineLinks;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
 use App\Shared\TransactionLifecycle\DocumentLock;
@@ -89,7 +90,7 @@ class ProformaInvoiceService
                 throw ApiException::make('PROFORMA_NOT_EDITABLE', 'Proforma status is not editable.', 422);
             }
 
-            $lines = $this->normalizeLines((array) ($data['lines'] ?? $proforma->lines()->get()->toArray()));
+            $lines = $this->normalizeLines(isset($data['lines']) ? SourceLineLinks::keep((array) $data['lines'], $proforma->lines()->get()) : $proforma->lines()->get()->toArray());
             $lines = app(TaxService::class)->applyToLines($lines, (bool) ($data['is_taxable'] ?? $proforma->is_taxable), $data['proforma_date'] ?? $proforma->proforma_date);
             $totals = $this->calculationService->calculateDocument($lines, array_merge($proforma->toArray(), $data));
             $headerTotals = $totals;

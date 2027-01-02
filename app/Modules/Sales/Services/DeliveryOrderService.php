@@ -16,6 +16,7 @@ use App\Shared\Audit\AuditLogService;
 use App\Shared\DocumentNumbering\DocumentNumberService;
 use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
+use App\Shared\SourceDocument\SourceLineLinks;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
 use App\Shared\TransactionLifecycle\DocumentLock;
@@ -106,6 +107,9 @@ class DeliveryOrderService
 
     private function updateDraft(DeliveryOrder $deliveryOrder, array $data): DeliveryOrder
     {
+        if (isset($data['lines'])) {
+            $data['lines'] = SourceLineLinks::keep((array) $data['lines'], $deliveryOrder->lines()->get());
+        }
         $this->validateRemainingQuantities((array) ($data['lines'] ?? []));
 
         return DB::connection('tenant')->transaction(function () use ($deliveryOrder, $data) {
@@ -133,7 +137,7 @@ class DeliveryOrderService
                 }
                 $quantity = $requestedLines === [] ? $remaining : (float) ($requested->get((string) $line->id)['quantity'] ?? 0);
                 if ($quantity <= 0 || $quantity > $remaining) {
-                    throw ApiException::make('DELIVERY_QUANTITY_EXCEEDS_REMAINING', 'Delivery quantity exceeds remaining sales order quantity.', 422);
+                    throw ApiException::make('DELIVERY_QUANTITY_EXCEEDS_REMAINING', 'Jumlah yang dikirim melebihi sisa pesanan penjualan. Tulis kelebihannya di baris baru.', 422);
                 }
 
                 return ['sales_order_line_id' => $line->id, 'product_id' => $line->product_id, 'product_code' => $line->product_code, 'description' => $line->description, 'quantity' => $quantity, 'unit_id' => $line->unit_id, 'warehouse_id' => $line->warehouse_id, 'department_id' => $line->department_id, 'project_id' => $line->project_id, 'source_line_type' => 'sales_order_line', 'source_line_id' => $line->id, 'sort_order' => $line->sort_order];
@@ -390,7 +394,7 @@ class DeliveryOrderService
                 continue;
             } $orderLine = SalesOrderLine::query()->lockForUpdate()->findOrFail((int) $line['sales_order_line_id']);
             if ((float) $line['quantity'] > (float) $orderLine->quantity - (float) $orderLine->delivered_quantity) {
-                throw ApiException::make('DELIVERY_QUANTITY_EXCEEDS_REMAINING', 'Delivery quantity exceeds remaining sales order quantity.', 422);
+                throw ApiException::make('DELIVERY_QUANTITY_EXCEEDS_REMAINING', 'Jumlah yang dikirim melebihi sisa pesanan penjualan. Tulis kelebihannya di baris baru.', 422);
             }
         }
     }
