@@ -8,6 +8,7 @@ use App\Shared\Models\CompanyUser;
 use App\Shared\Models\Plan;
 use App\Shared\Models\TenantDatabase;
 use App\Shared\Models\User;
+use App\Shared\Tenant\TenantMigrationService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\File;
 use Laravel\Sanctum\Sanctum;
@@ -243,6 +244,16 @@ class RestoreCompanyTest extends TestCase
 
         // Yang masih dalam masa pemulihan tidak tersentuh.
         $this->assertSoftDeleted('companies', ['id' => $freshId]);
+    }
+
+    public function test_deleted_company_is_still_migrated_while_it_can_be_restored(): void
+    {
+        [, $companyId] = $this->createAndDeleteCompany();
+
+        $summary = app(TenantMigrationService::class)->migrateAllActive();
+
+        $this->assertSame(0, $summary['failed']);
+        $this->assertContains($companyId, array_column($summary['results'], 'company_id'));
     }
 
     public function test_platform_admin_can_purge_early_to_free_a_slot(): void
