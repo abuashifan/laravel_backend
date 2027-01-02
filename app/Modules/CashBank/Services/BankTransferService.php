@@ -38,6 +38,8 @@ class BankTransferService
 
     protected string $listStatusColumn = 'status';
 
+    protected string $listAmountColumn = 'amount';
+
     protected array $listDefaultSort = ['transfer_date' => 'desc', 'id' => 'desc'];
 
     protected array $listSortable = ['transfer_number', 'transfer_date', 'amount', 'status', 'created_at'];

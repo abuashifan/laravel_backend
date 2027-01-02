@@ -3,6 +3,7 @@
 namespace App\Modules\Sales\Requests;
 
 use App\Modules\MasterData\Models\ChartOfAccount;
+use App\Shared\TransactionLifecycle\ExternalReferenceCheck;
 use Closure;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
@@ -61,6 +62,7 @@ class StoreSalesInvoiceRequest extends FormRequest
             'source_id' => ['nullable', 'integer'],
             'source_number' => ['nullable', 'string'],
             'source_revision' => ['nullable', 'integer'],
+            ...ExternalReferenceCheck::rules(),
             'notes' => ['nullable', 'string'],
             'internal_notes' => ['nullable', 'string'],
             'lines' => ['required', 'array', 'min:1'],

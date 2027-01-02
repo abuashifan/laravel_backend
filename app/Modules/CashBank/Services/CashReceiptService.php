@@ -13,6 +13,7 @@ use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
 use App\Shared\TransactionLifecycle\DocumentLock;
+use App\Shared\TransactionLifecycle\ExternalReferenceCheck;
 use App\Shared\TransactionLifecycle\TracksDocumentHistory;
 use App\Shared\TransactionLifecycle\TransactionDateGuardService;
 use App\Shared\TransactionLifecycle\TransactionDependents;
@@ -35,13 +36,15 @@ class CashReceiptService
      * `cash_receipts` -- yang ada `notes`. Dipakai `notes` karena itu yang
      * dimaksud ("nomor + keterangan"), simetris dengan `bank_transfers`.
      */
-    protected array $listSearchable = ['receipt_number', 'notes'];
+    protected array $listSearchable = ['receipt_number', 'external_reference', 'notes'];
 
     protected array $listSearchableRelations = [];
 
     protected string $listDateColumn = 'receipt_date';
 
     protected string $listStatusColumn = 'status';
+
+    protected string $listAmountColumn = 'amount';
 
     protected array $listDefaultSort = ['receipt_date' => 'desc', 'id' => 'desc'];
 
@@ -89,6 +92,8 @@ class CashReceiptService
         if (! $company) {
             throw ApiException::make('COMPANY_NOT_FOUND', 'Company context not resolved.', 422);
         }
+
+        $data = ExternalReferenceCheck::apply($data, new CashReceipt, 'receipt_number', 'receipt_date');
 
         $cashAccountId = (int) $data['cash_bank_account_id'];
         if (! $this->cashBankAccountService->isCashBankAccount($cashAccountId)) {
@@ -199,6 +204,8 @@ class CashReceiptService
 
     private function applyUpdate(CashReceipt $receipt, array $data): CashReceipt
     {
+        $data = ExternalReferenceCheck::apply($data, $receipt, 'receipt_number', 'receipt_date');
+
         $this->changePolicy()->assertDocumentChange(
             TransactionPolicyService::CHANGE_EDIT,
             TransactionModule::CASH_BANK,

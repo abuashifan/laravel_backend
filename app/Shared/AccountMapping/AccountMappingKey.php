@@ -13,6 +13,8 @@ class AccountMappingKey
 
     public const SALES_RETURN = 'sales.return';
 
+    public const SALES_SHIPPING_REVENUE = 'sales.shipping_revenue';
+
     public const SALES_TAX_OUTPUT = 'sales.tax_output';
 
     public const SALES_CUSTOMER_DEPOSIT = 'sales.customer_deposit';

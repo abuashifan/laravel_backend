@@ -150,6 +150,7 @@ class CoaTemplateService
         // Langkah Master Data datang sesudah ini; perusahaan lama yang belum
         // pernah mendapat Gudang Utama/PCS saat dibuat ikut terisi di sini.
         $this->starterData->seedCurrent();
+        $this->starterData->syncShippingItem($templateId);
 
         return $created;
     }

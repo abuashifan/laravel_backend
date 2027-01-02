@@ -189,6 +189,7 @@ return [
                 ['code' => '4100', 'name' => 'Pendapatan Penjualan', 'type' => 'revenue', 'parent_code' => '4'],
                 ['code' => '4110', 'name' => 'Retur Penjualan', 'type' => 'revenue', 'parent_code' => '4'],
                 ['code' => '4120', 'name' => 'Diskon Penjualan', 'type' => 'revenue', 'parent_code' => '4'],
+                ['code' => '4130', 'name' => 'Pendapatan Ongkos Kirim', 'type' => 'revenue', 'parent_code' => '4'],
                 ['code' => '7100', 'name' => 'Pendapatan Bunga Bank', 'type' => 'revenue', 'parent_code' => '4'],
                 ['code' => '7200', 'name' => 'Laba Pelepasan Aset Tetap', 'type' => 'revenue', 'parent_code' => '4'],
                 ['code' => '5', 'name' => 'BEBAN POKOK PENJUALAN', 'type' => 'expense', 'parent_code' => null],

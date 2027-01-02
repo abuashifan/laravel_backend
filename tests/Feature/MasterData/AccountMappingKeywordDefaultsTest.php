@@ -134,6 +134,7 @@ class AccountMappingKeywordDefaultsTest extends MasterDataTestCase
         'sales.revenue' => '4101.03',
         'sales.discount' => '4102.02',
         'sales.return' => '4102.01',
+        'sales.shipping_revenue' => null,
         'sales.tax_output' => '2103.01',
         'sales.customer_deposit' => '2105',
         'sales.default_cash_bank' => '1101.06.01',

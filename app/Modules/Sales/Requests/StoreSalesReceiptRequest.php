@@ -3,6 +3,7 @@
 namespace App\Modules\Sales\Requests;
 
 use App\Shared\Rules\PostableAccount;
+use App\Shared\TransactionLifecycle\ExternalReferenceCheck;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Validator;
@@ -22,6 +23,7 @@ class StoreSalesReceiptRequest extends FormRequest
             'sales_invoice_id' => ['nullable', 'integer'],
             'cash_bank_account_id' => ['required', 'integer', 'exists:tenant.chart_of_accounts,id', new PostableAccount],
             'amount' => ['required', 'numeric', 'gt:0'],
+            ...ExternalReferenceCheck::rules(),
             'notes' => ['nullable', 'string'],
             'lines' => ['nullable', 'array', 'min:1'],
             'lines.*.sales_invoice_id' => ['required_with:lines', 'integer'],

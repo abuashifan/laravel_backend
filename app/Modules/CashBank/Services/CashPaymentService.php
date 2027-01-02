@@ -15,6 +15,7 @@ use App\Shared\Exceptions\ApiException;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
 use App\Shared\TransactionLifecycle\DocumentLock;
+use App\Shared\TransactionLifecycle\ExternalReferenceCheck;
 use App\Shared\TransactionLifecycle\TracksDocumentHistory;
 use App\Shared\TransactionLifecycle\TransactionDateGuardService;
 use App\Shared\TransactionLifecycle\TransactionDependents;
@@ -33,13 +34,15 @@ class CashPaymentService
     use TracksDocumentHistory;
 
     /** `notes`, bukan `description` -- lihat catatan di CashReceiptService. */
-    protected array $listSearchable = ['payment_number', 'notes'];
+    protected array $listSearchable = ['payment_number', 'external_reference', 'notes'];
 
     protected array $listSearchableRelations = [];
 
     protected string $listDateColumn = 'payment_date';
 
     protected string $listStatusColumn = 'status';
+
+    protected string $listAmountColumn = 'amount';
 
     protected array $listDefaultSort = ['payment_date' => 'desc', 'id' => 'desc'];
 
@@ -85,6 +88,8 @@ class CashPaymentService
         if (! $company) {
             throw ApiException::make('COMPANY_NOT_FOUND', 'Company context not resolved.', 422);
         }
+
+        $data = ExternalReferenceCheck::apply($data, new CashPayment, 'payment_number', 'payment_date');
 
         $cashAccountId = (int) $data['cash_bank_account_id'];
         if (! $this->cashBankAccountService->isCashBankAccount($cashAccountId)) {
@@ -193,6 +198,8 @@ class CashPaymentService
 
     private function applyUpdate(CashPayment $payment, array $data): CashPayment
     {
+        $data = ExternalReferenceCheck::apply($data, $payment, 'payment_number', 'payment_date');
+
         $this->changePolicy()->assertDocumentChange(
             TransactionPolicyService::CHANGE_EDIT,
             TransactionModule::CASH_BANK,

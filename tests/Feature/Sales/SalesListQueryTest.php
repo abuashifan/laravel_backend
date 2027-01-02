@@ -275,4 +275,27 @@ class SalesListQueryTest extends SalesTestCase
         $this->assertCount(3, $res->json('data'));
         $this->assertSame('DOC-000003', $res->json("data.0.{$numberColumn}"));
     }
+
+    #[DataProvider('amountModules')]
+    public function test_amount_range_filter(string $module, string $column): void
+    {
+        [$uri, $model, $numberColumn, $dateColumn, $extra] = self::salesModules()[$module];
+        ['headers' => $headers] = $this->seedDocuments($model, $numberColumn, $dateColumn, $extra);
+        foreach (['DOC-000001' => 50000, 'DOC-000002' => 250000.5, 'DOC-000003' => 1000000] as $number => $amount) {
+            $model::query()->where($numberColumn, $number)->update([$column => $amount]);
+        }
+
+        $total = fn (string $query) => $this->getJson("{$uri}?page=1&per_page=25&{$query}", $headers)->assertOk()->json('data.total');
+        $this->assertSame(2, $total('amount_min=250000.5'));
+        $this->assertSame(2, $total('amount_max=250000.5'));
+        $this->assertSame(1, $total('amount_min=100000&amount_max=900000'));
+        $this->assertSame(1, $total('amount_min=100000&status=posted&date_to=2026-02-28'));
+        $this->assertSame(3, $total('amount_min=&amount_max=abc'));
+    }
+
+    /** @return array<string,array{0:string,1:string}> */
+    public static function amountModules(): array
+    {
+        return ['invoices' => ['invoices', 'grand_total'], 'receipts' => ['receipts', 'amount']];
+    }
 }
