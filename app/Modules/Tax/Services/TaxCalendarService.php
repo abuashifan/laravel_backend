@@ -249,7 +249,7 @@ class TaxCalendarService
      * Masa pajak pertama yang diingatkan: sebulan sebelum Profil Pajak dibuat. Yang lebih lama tetap tampil, tetapi
      * Finlite tidak tahu apakah sudah dilaporkan sebelum aplikasi ini dipakai, jadi tidak disebut terlambat.
      */
-    private function trackedFrom(): string
+    public function trackedFrom(): string
     {
         return $this->startedAt()->startOfMonth()->subMonth()->format('Y-m');
     }

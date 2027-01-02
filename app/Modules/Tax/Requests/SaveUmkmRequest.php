@@ -33,6 +33,12 @@ class SaveUmkmRequest extends FormRequest
                 'outside_turnover' => $amount, 'excluded_turnover' => $amount, 'withheld_tax' => $amount,
                 'note' => ['nullable', 'string', 'max:500'],
             ],
+            'tax.umkm.settle' => [
+                'months' => ['required', 'array', 'min:1', 'max:12'],
+                'months.*.period' => ['required', 'distinct', 'regex:/^'.$this->route('year').'-(0[1-9]|1[0-2])$/'],
+                'months.*.amount' => ['present', 'nullable', 'numeric', 'gt:0', 'max:9999999999999'],
+                'months.*.note' => ['present', 'nullable', 'string', 'max:200'],
+            ],
             'tax.umkm.pay' => self::paymentRules((string) $this->route('period')),
             default => ['reason' => ['required', 'string', 'max:500']],
         };
@@ -56,7 +62,7 @@ class SaveUmkmRequest extends FormRequest
         return [
             'previous_year_turnover' => 'omzet tahun lalu', 'outside_turnover' => 'omzet di luar Finlite',
             'excluded_turnover' => 'omzet yang tidak kena 0,5%', 'withheld_tax' => 'PPh yang sudah dipotong pembeli',
-            'payment_date' => 'tanggal setor', 'amount' => 'jumlah setoran', 'cash_bank_account_id' => 'akun kas/bank',
+            'payment_date' => 'tanggal setor', 'amount' => 'jumlah setoran', 'months.*.amount' => 'jumlah yang dibayar', 'months.*.note' => 'catatan', 'cash_bank_account_id' => 'akun kas/bank',
             'billing_code' => 'kode billing', 'ntpn' => 'NTPN', 'note' => 'catatan', 'reason' => 'alasan',
         ];
     }

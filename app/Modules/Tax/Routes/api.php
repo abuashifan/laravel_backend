@@ -18,6 +18,8 @@ Route::prefix('tax')->middleware(['auth:sanctum', 'company.access'])->group(func
     Route::put('/profile', [TaxProfileController::class, 'update'])->middleware('permission:tax.profile.edit');
     Route::get('/rules', [TaxProfileController::class, 'rules'])->middleware('permission:tax.profile.view');
 
+    Route::get('/setup/{year?}', [TaxProfileController::class, 'setup'])->where('year', '20\d{2}')->middleware('permission:tax.profile.view');
+
     Route::prefix('calendar')->where(['year' => '20\d{2}', 'kind' => 'spt_unifikasi|spt_21|ppn|spt_tahunan', 'period' => '20\d{2}(-(0[1-9]|1[0-2]))?'])->group(function () {
         Route::get('/reminders', [TaxCalendarController::class, 'reminders'])->middleware('permission:tax.calendar.view');
         Route::get('/{year}', [TaxCalendarController::class, 'year'])->middleware('permission:tax.calendar.view');
@@ -50,6 +52,7 @@ Route::prefix('tax')->middleware(['auth:sanctum', 'company.access'])->group(func
             Route::put('/{period}', [UmkmTaxController::class, 'saveMonth'])->name('tax.umkm.month');
         });
         Route::middleware('permission:tax.umkm.approve')->group(function () {
+            Route::put('/{year}/settled', [UmkmTaxController::class, 'settle'])->name('tax.umkm.settle');
             Route::post('/{period}/post', [UmkmTaxController::class, 'post']);
             Route::post('/{period}/recalculate', [UmkmTaxController::class, 'recalculate']);
             Route::post('/{period}/void', [UmkmTaxController::class, 'void'])->name('tax.umkm.void');
