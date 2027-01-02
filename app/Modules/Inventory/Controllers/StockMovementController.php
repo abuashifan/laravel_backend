@@ -43,7 +43,17 @@ class StockMovementController extends Controller
 
     public function store(StoreStockMovementRequest $request): JsonResponse
     {
-        return $this->successResponse($this->service->createDraft($request->validated()), 'Stock movement draft created successfully', 201);
+        $movement = $this->service->create($request->validated());
+        if ($movement->status !== 'posted') {
+            return $this->successResponse($movement, 'Stock movement draft created successfully', 201);
+        }
+
+        return $this->successResponse(
+            $movement,
+            'Stock movement created and posted successfully',
+            201,
+            ['warnings' => $this->collectStockMovementBudgetWarnings($movement)],
+        );
     }
 
     public function show(int $id): JsonResponse

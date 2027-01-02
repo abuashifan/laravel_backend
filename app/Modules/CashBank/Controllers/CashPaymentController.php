@@ -41,7 +41,15 @@ class CashPaymentController extends Controller
 
     public function store(StoreCashPaymentRequest $request): JsonResponse
     {
-        return $this->successResponse($this->service->create($request->validated()), 'Cash payment created successfully', 201);
+        $payment = $this->service->create($request->validated());
+
+        // Auto post: peringatan anggaran yang biasanya dikirim saat Post ikut di jawaban simpan.
+        return $this->successResponse(
+            $payment,
+            'Cash payment created successfully',
+            201,
+            $payment->status === 'posted' ? ['warnings' => $this->collectCashPaymentBudgetWarnings($payment)] : [],
+        );
     }
 
     public function update(UpdateCashPaymentRequest $request, int $id): JsonResponse

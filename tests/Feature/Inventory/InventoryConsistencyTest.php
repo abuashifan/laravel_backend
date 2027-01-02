@@ -20,6 +20,7 @@ class InventoryConsistencyTest extends JournalTestCase
     public function test_stock_balance_valuation_stock_card_and_rebuild_are_consistent(): void
     {
         $ctx = $this->setUpTenant(role: 'warehouse');
+        $this->useDraftThenPost();
         $this->seedInventoryMappings();
 
         $unit = Unit::query()->create(['code' => 'PCS', 'name' => 'Pieces', 'precision' => 0, 'is_active' => true]);
@@ -79,6 +80,7 @@ class InventoryConsistencyTest extends JournalTestCase
     public function test_tenant_isolation_stock_balances_do_not_leak_between_companies(): void
     {
         $ctxA = $this->setUpTenant(role: 'warehouse');
+        $this->useDraftThenPost();
         $this->seedInventoryMappings();
 
         $unit = Unit::query()->create(['code' => 'PCS', 'name' => 'Pieces', 'precision' => 0, 'is_active' => true]);
@@ -95,6 +97,7 @@ class InventoryConsistencyTest extends JournalTestCase
         $this->assertSame(1, StockBalance::query()->count());
 
         $ctxB = $this->setUpTenant(role: 'warehouse');
+        $this->useDraftThenPost();
 
         $companyUser = CompanyUser::query()->where('company_id', $ctxB['company']->id)->where('user_id', $ctxB['user']->id)->firstOrFail();
         $tenantDb = TenantDatabase::query()->where('company_id', $ctxB['company']->id)->firstOrFail();

@@ -32,6 +32,7 @@ class InventoryAgingReportTest extends JournalTestCase
     public function test_aging_buckets_by_last_inbound_date(): void
     {
         $ctx = $this->setUpTenant(role: 'warehouse');
+        $this->useDraftThenPost();
         $this->seedInventoryMappings();
 
         $unit = Unit::query()->create(['code' => 'PCS', 'name' => 'Pieces', 'precision' => 0, 'is_active' => true]);
@@ -61,6 +62,7 @@ class InventoryAgingReportTest extends JournalTestCase
     public function test_warehouse_filter_narrows_rows(): void
     {
         $ctx = $this->setUpTenant(role: 'warehouse');
+        $this->useDraftThenPost();
         $this->seedInventoryMappings();
 
         $unit = Unit::query()->create(['code' => 'PCS', 'name' => 'Pieces', 'precision' => 0, 'is_active' => true]);

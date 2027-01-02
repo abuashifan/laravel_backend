@@ -27,9 +27,37 @@ class StockMovementTest extends JournalTestCase
         $this->getJson('/api/inventory/stock-movements')->assertStatus(422);
     }
 
+    public function test_auto_post_company_posts_the_movement_when_it_is_saved(): void
+    {
+        $ctx = $this->setUpTenant(role: 'warehouse');
+        $unit = Unit::query()->create(['code' => 'PCS', 'name' => 'Pieces', 'precision' => 0, 'is_active' => true]);
+        $wh = Warehouse::query()->create(['code' => 'WH1', 'name' => 'Main', 'is_default' => true, 'is_active' => true]);
+        $p = Product::query()->create(['product_code' => 'SKU1', 'product_name' => 'Item', 'product_type' => 'goods', 'unit_id' => $unit->id, 'is_stock_item' => true, 'is_active' => true]);
+        $payload = [
+            'movement_date' => '2026-01-10',
+            'movement_type' => 'opening_stock',
+            'lines' => [['product_id' => $p->id, 'warehouse_id' => $wh->id, 'quantity' => 10, 'unit_cost' => 1000]],
+        ];
+
+        // Posting ditolak karena akun persediaan belum dipetakan: tidak ada draft yang tertinggal.
+        $this->postJson('/api/inventory/stock-movements', $payload, $ctx['headers'])->assertUnprocessable();
+        $this->assertDatabaseCount('stock_movements', 0, 'tenant');
+
+        foreach ([[AccountMappingKey::INVENTORY_ASSET, '1400', 'asset', 'debit'], [AccountMappingKey::OPENING_BALANCE_EQUITY, '3000', 'equity', 'credit']] as [$key, $code, $type, $balance]) {
+            $account = ChartOfAccount::query()->create(['account_code' => $code, 'account_name' => $code, 'account_type' => $type, 'normal_balance' => $balance, 'is_cash_bank' => false, 'is_active' => true, 'is_system_default' => false]);
+            AccountMapping::query()->create(['mapping_key' => $key, 'module' => 'inventory', 'account_id' => $account->id, 'is_active' => true]);
+        }
+
+        $movement = $this->postJson('/api/inventory/stock-movements', $payload, $ctx['headers'])
+            ->assertCreated()->assertJsonPath('data.status', 'posted')->json('data');
+        $this->assertNotNull($movement['journal_entry_id']);
+        $this->assertDatabaseHas('stock_balances', ['product_id' => $p->id, 'warehouse_id' => $wh->id, 'quantity_on_hand' => 10], 'tenant');
+    }
+
     public function test_can_create_draft_stock_movement(): void
     {
         $ctx = $this->setUpTenant(role: 'warehouse');
+        $this->useDraftThenPost();
 
         $unit = Unit::query()->create(['code' => 'PCS', 'name' => 'Pieces', 'precision' => 0, 'is_active' => true]);
         $wh = Warehouse::query()->create(['code' => 'WH1', 'name' => 'Main', 'is_default' => true, 'is_active' => true]);
@@ -50,6 +78,7 @@ class StockMovementTest extends JournalTestCase
     public function test_can_post_opening_stock_and_adjustments_and_void_creates_reversal(): void
     {
         $ctx = $this->setUpTenant(role: 'warehouse');
+        $this->useDraftThenPost();
 
         // setup mappings needed for journals
         $inventory = ChartOfAccount::query()->create(['account_code' => '1400', 'account_name' => 'Inventory', 'account_type' => 'asset', 'normal_balance' => 'debit', 'is_cash_bank' => false, 'is_active' => true, 'is_system_default' => false]);
@@ -116,6 +145,7 @@ class StockMovementTest extends JournalTestCase
     public function test_cannot_double_post_same_source(): void
     {
         $ctx = $this->setUpTenant(role: 'warehouse');
+        $this->useDraftThenPost();
 
         $unit = Unit::query()->create(['code' => 'PCS', 'name' => 'Pieces', 'precision' => 0, 'is_active' => true]);
         $wh = Warehouse::query()->create(['code' => 'WH1', 'name' => 'Main', 'is_default' => true, 'is_active' => true]);
@@ -159,6 +189,7 @@ class StockMovementTest extends JournalTestCase
     public function test_period_lock_blocks_posting(): void
     {
         $ctx = $this->setUpTenant(role: 'warehouse');
+        $this->useDraftThenPost();
 
         $companyId = (int) $ctx['company']->id;
         $setting = CompanyAccountingSetting::query()->where('company_id', $companyId)->firstOrFail();

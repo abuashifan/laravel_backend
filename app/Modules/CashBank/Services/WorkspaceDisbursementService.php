@@ -175,7 +175,7 @@ class WorkspaceDisbursementService
             $tranche = $this->activeTranche($row, $trancheId);
             $payment = CashPayment::query()->lockForUpdate()->find($tranche->cash_payment_id);
             if (! in_array($payment?->status, ['draft', 'void'], true)) {
-                throw ApiException::make('WORKSPACE_QC_CANNOT_REOPEN', 'QC dapat dibuka kembali saat kas keluar masih draf atau sudah dibatalkan (void).', 409);
+                throw ApiException::make('WORKSPACE_QC_CANNOT_REOPEN', 'Batalkan (void) kas keluarnya dulu. QC dapat dibuka kembali saat kas keluar masih draf atau sudah dibatalkan.', 409);
             }
 
             $tranche->update(['qc_status' => 'pending', 'qc_note' => null, 'qc_at' => null, 'qc_by' => null, 'cash_payment_id' => null, 'advance_account_id' => null]);

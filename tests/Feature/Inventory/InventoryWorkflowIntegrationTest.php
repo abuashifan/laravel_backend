@@ -271,6 +271,7 @@ class InventoryWorkflowIntegrationTest extends JournalTestCase
     public function test_sales_invoice_direct_stock_issue_and_sales_return_creates_stock_in(): void
     {
         $ctx = $this->setUpTenant(role: 'owner');
+        $this->useDraftThenPost();
         $this->setTenantContext($ctx);
 
         $this->seedInventoryMappings(includeInterim: false);

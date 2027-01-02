@@ -4,6 +4,7 @@ namespace App\Modules\CashBank\Services;
 
 use App\Modules\CashBank\Models\CashPayment;
 use App\Modules\Journal\Models\JournalEntry;
+use App\Modules\Settings\Services\Concerns\AutoPostsOnCreate;
 use App\Modules\Tax\Models\TaxWithholding;
 use App\Modules\Tax\Services\WithholdingService;
 use App\Shared\Api\AppliesListQuery;
@@ -30,6 +31,7 @@ class CashPaymentService
 {
     use AppliesListQuery;
     use AttachesCreatorNames;
+    use AutoPostsOnCreate;
     use ChangesTransactionDocuments;
     use TracksDocumentHistory;
 
@@ -82,6 +84,11 @@ class CashPaymentService
             ->withExists('workspaceDisbursement')->findOrFail($id);
     }
 
+    /**
+     * Langsung terposting bila perusahaan memakai auto post. Posting berjalan di
+     * dalam transaksi pembuatan, jadi kalau ditolak (mis. bulan terkunci) tidak ada
+     * draft yang tertinggal. Dipakai juga oleh Pencairan Workspace saat QC disetujui.
+     */
     public function create(array $data): CashPayment
     {
         $company = $this->tenantContext->company();
@@ -113,8 +120,9 @@ class CashPaymentService
                     'line_order' => (int) ($ln['line_order'] ?? 1),
                 ]);
             }, $lines));
+            $payment = $payment->refresh()->load('lines', 'contact', 'cashBankAccount');
 
-            return $payment->refresh()->load('lines', 'contact', 'cashBankAccount');
+            return $this->shouldAutoPostOnCreate() ? $this->post($payment) : $payment;
         });
     }
 

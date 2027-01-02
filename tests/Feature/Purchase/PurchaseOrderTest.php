@@ -225,6 +225,7 @@ class PurchaseOrderTest extends PurchaseTestCase
     public function test_simple_auto_post_without_approval_creates_purchase_order_already_confirmed(): void
     {
         $ctx = $this->setUpTenant();
+        $this->seedPurchaseMappings(interim: true);
         CompanyAccountingSetting::query()->where('company_id', $ctx['company']->id)->update([
             'transaction_workflow_mode' => 'simple_auto_post',
             'auto_post_transactions' => true,

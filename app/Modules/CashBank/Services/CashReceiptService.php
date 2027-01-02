@@ -4,6 +4,7 @@ namespace App\Modules\CashBank\Services;
 
 use App\Modules\CashBank\Models\CashReceipt;
 use App\Modules\Journal\Models\JournalEntry;
+use App\Modules\Settings\Services\Concerns\AutoPostsOnCreate;
 use App\Shared\Api\AppliesListQuery;
 use App\Shared\Api\AttachesCreatorNames;
 use App\Shared\Audit\AuditLogService;
@@ -28,6 +29,7 @@ class CashReceiptService
 {
     use AppliesListQuery;
     use AttachesCreatorNames;
+    use AutoPostsOnCreate;
     use ChangesTransactionDocuments;
     use TracksDocumentHistory;
 
@@ -86,6 +88,7 @@ class CashReceiptService
         return CashReceipt::query()->with('lines.account', 'contact', 'cashBankAccount')->findOrFail($id);
     }
 
+    /** Langsung terposting bila perusahaan memakai auto post; lihat catatan di CashPaymentService::create(). */
     public function create(array $data): CashReceipt
     {
         $company = $this->tenantContext->company();
@@ -136,8 +139,9 @@ class CashReceiptService
                     'line_order' => (int) ($ln['line_order'] ?? 1),
                 ]);
             }, $lines));
+            $receipt = $receipt->refresh()->load('lines', 'contact', 'cashBankAccount');
 
-            return $receipt->refresh()->load('lines', 'contact', 'cashBankAccount');
+            return $this->shouldAutoPostOnCreate() ? $this->post($receipt) : $receipt;
         });
     }
 

@@ -3,6 +3,9 @@
 namespace Tests\Feature\Sales;
 
 use App\Modules\Inventory\Models\StockMovement;
+use App\Modules\MasterData\Models\Product;
+use App\Modules\MasterData\Models\Unit;
+use App\Modules\MasterData\Models\Warehouse;
 use App\Modules\Sales\Models\SalesOrder;
 use App\Modules\Sales\Models\SalesOrderLine;
 use App\Shared\Models\CompanyAccountingSetting;
@@ -32,6 +35,28 @@ class DeliveryOrderTest extends SalesTestCase
             ->assertStatus(201)
             ->assertJsonPath('data.sales_order_id', $order['id'])
             ->assertJsonPath('data.lines.0.sales_order_line_id', $order['lines'][0]['id']);
+    }
+
+    public function test_delivery_needs_a_warehouse_and_uses_the_chosen_one(): void
+    {
+        $ctx = $this->setUpTenant();
+        $unit = Unit::query()->create(['code' => 'PCS', 'name' => 'Pcs', 'is_active' => true]);
+        $product = Product::query()->create(['product_code' => 'AP-1', 'product_name' => 'Gula', 'product_type' => 'goods', 'is_stock_item' => true, 'unit_id' => $unit->id, 'is_active' => true]);
+        $line = ['product_id' => $product->id, 'description' => 'Gula', 'quantity' => 2];
+        $order = $this->createSalesOrder($ctx, ['lines' => [$line]])['id'];
+
+        $this->postJson('/api/sales/delivery-orders', $this->deliveryPayload(['lines' => [$line]]), $ctx['headers'])
+            ->assertUnprocessable()->assertJsonValidationErrors(['warehouse_id', 'lines.0.warehouse_id']);
+        $this->postJson('/api/sales/delivery-orders/from-sales-order/'.$order, [], $ctx['headers'])
+            ->assertUnprocessable()->assertJsonPath('code', 'WAREHOUSE_REQUIRED');
+        $this->assertDatabaseCount('delivery_orders', 0, 'tenant');
+
+        // Gudang yang dipilih menang atas gudang default yang tercatat di baris pesanan.
+        Warehouse::query()->create(['code' => 'W1', 'name' => 'Utama', 'is_default' => true, 'is_active' => true]);
+        $chosen = Warehouse::query()->create(['code' => 'W2', 'name' => 'Cabang', 'is_default' => false, 'is_active' => true]);
+        $order = $this->createSalesOrder($ctx, ['lines' => [$line]])['id'];
+        $this->postJson('/api/sales/delivery-orders/from-sales-order/'.$order, ['warehouse_id' => $chosen->id], $ctx['headers'])
+            ->assertCreated()->assertJsonPath('data.warehouse_id', $chosen->id)->assertJsonPath('data.lines.0.warehouse_id', $chosen->id);
     }
 
     public function test_simple_auto_post_without_approval_delivers_on_create(): void

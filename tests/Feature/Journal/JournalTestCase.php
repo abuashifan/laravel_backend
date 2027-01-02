@@ -5,12 +5,14 @@ namespace Tests\Feature\Journal;
 use App\Modules\MasterData\Models\ChartOfAccount;
 use App\Modules\Settings\Services\CompanySettingService;
 use App\Shared\Models\Company;
+use App\Shared\Models\CompanyAccountingSetting;
 use App\Shared\Models\CompanyUser;
 use App\Shared\Models\Plan;
 use App\Shared\Models\Subscription;
 use App\Shared\Models\TenantDatabase;
 use App\Shared\Models\User;
 use App\Shared\Tenant\TenantConnectionManager;
+use App\Shared\Tenant\TenantMigrationService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\File;
@@ -134,7 +136,7 @@ abstract class JournalTestCase extends TestCase
         ]);
 
         app(TenantConnectionManager::class)->connect($productPath, $product);
-        Artisan::call('migrate', ['--database' => $product, '--path' => \App\Shared\Tenant\TenantMigrationService::migrationPathFor($product), '--force' => true]);
+        Artisan::call('migrate', ['--database' => $product, '--path' => TenantMigrationService::migrationPathFor($product), '--force' => true]);
 
         // Rute tulis memerlukan langganan produk pemilik.
         if ($company->created_by && ! Subscription::query()->where('user_id', $company->created_by)->where('product', $product)->exists()) {
@@ -148,5 +150,11 @@ abstract class JournalTestCase extends TestCase
                 'price' => 0,
             ]);
         }
+    }
+
+    /** Untuk tes alur dua langkah (simpan draft, lalu posting): bawaan tenant tes adalah auto post. */
+    protected function useDraftThenPost(): void
+    {
+        CompanyAccountingSetting::query()->update(['transaction_workflow_mode' => 'draft_then_post', 'auto_post_transactions' => false]);
     }
 }

@@ -93,9 +93,13 @@ class GoodsReceiptService
         }
         $this->ensureVendorExists((int) $data['vendor_id']);
 
+        // Mode Sederhana tanpa approval: penerimaan langsung diterima saat disimpan (stok masuk dan jumlah
+        // diterima di pesanan ikut diperbarui), sama seperti Pengiriman Barang.
         return DB::connection('tenant')->transaction(function () use ($company, $data) {
             $lines = $this->normalizeReceiptLines((array) $data['lines'], $data['warehouse_id'] ?? null);
+            $this->validateStockWarehousesForPurchaseLines($lines);
             $receipt = GoodsReceipt::query()->create(array_merge($this->guardedPurchaseHeader($data), [
+                'warehouse_id' => $data['warehouse_id'] ?? $this->sharedWarehouseId($lines),
                 'receipt_number' => $this->documentNumberService->generate($company, DocumentType::GOODS_RECEIPT, (string) $data['receipt_date']),
                 'status' => 'draft',
                 'created_by' => auth()->id(),
@@ -105,7 +109,7 @@ class GoodsReceiptService
             $receipt = $receipt->refresh()->load('lines', 'vendor', 'purchaseOrder');
             $this->auditPurchase($this->auditLogService, 'goods_receipt.created', $receipt, 'receipt_number');
 
-            return $receipt;
+            return $this->shouldSkipDraftApprovalOnCreate() ? $this->receive($receipt) : $receipt;
         });
     }
 
@@ -114,6 +118,7 @@ class GoodsReceiptService
 
         return DB::connection('tenant')->transaction(function () use ($goodsReceipt, $data) {
             $lines = $this->normalizeReceiptLines(isset($data['lines']) ? SourceLineLinks::keep((array) $data['lines'], $goodsReceipt->lines()->get()) : $goodsReceipt->lines()->get()->toArray(), $data['warehouse_id'] ?? $goodsReceipt->warehouse_id);
+            $this->validateStockWarehousesForPurchaseLines($lines);
             $goodsReceipt->fill(array_merge($this->guardedPurchaseHeader($data), [
                 'updated_by' => auth()->id(),
                 'revision_no' => (int) $goodsReceipt->revision_no + 1,
@@ -135,7 +140,7 @@ class GoodsReceiptService
             }
             $purchaseOrder->loadMissing('lines');
             $billed = OrderMovementGuard::directlyBilled(OrderMovementGuard::PURCHASE, $purchaseOrder->lines->modelKeys());
-            $lines = $overrides['lines'] ?? $purchaseOrder->lines->map(function ($line) use ($billed): array {
+            $lines = $overrides['lines'] ?? $purchaseOrder->lines->map(function ($line) use ($billed, $overrides): array {
                 $remaining = max(0, (float) $line->quantity - (float) $line->received_quantity - ($billed[$line->id] ?? 0.0));
 
                 return [
@@ -145,7 +150,7 @@ class GoodsReceiptService
                     'description' => $line->description,
                     'quantity' => $remaining,
                     'unit_id' => $line->unit_id,
-                    'warehouse_id' => $line->warehouse_id,
+                    'warehouse_id' => $overrides['warehouse_id'] ?? $line->warehouse_id,
                     'department_id' => $line->department_id,
                     'project_id' => $line->project_id,
                     'expense_account_id' => $line->expense_account_id,
@@ -479,5 +484,17 @@ class GoodsReceiptService
                 ['account_mapping' => ["{$key} is not configured"]]
             );
         }
+    }
+
+    /**
+     * Gudang header bila semua barang masuk satu gudang, supaya form menampilkan gudang yang dipakai.
+     *
+     * @param  array<int, array<string, mixed>>  $lines
+     */
+    private function sharedWarehouseId(array $lines): ?int
+    {
+        $ids = array_values(array_unique(array_filter(array_column($lines, 'warehouse_id'))));
+
+        return count($ids) === 1 ? (int) $ids[0] : null;
     }
 }
