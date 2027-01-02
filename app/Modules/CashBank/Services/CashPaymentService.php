@@ -2,6 +2,7 @@
 
 namespace App\Modules\CashBank\Services;
 
+use App\Modules\Accounting\Support\SubsidiaryLines;
 use App\Modules\CashBank\Models\CashPayment;
 use App\Modules\Journal\Models\JournalEntry;
 use App\Modules\Settings\Support\AutoPostsOnCreate;
@@ -57,6 +58,7 @@ class CashPaymentService
         private readonly CashBankAccountService $cashBankAccountService,
         private readonly TransactionVoidEffectService $voidEffectService,
         private readonly WithholdingService $withholdings,
+        private readonly SubsidiaryLines $subsidiaryLines,
         private readonly ?AuditLogService $auditLogService = null,
     ) {}
 
@@ -80,7 +82,7 @@ class CashPaymentService
 
     public function find(int $id): CashPayment
     {
-        return CashPayment::query()->with('lines.account', 'contact', 'cashBankAccount')
+        return CashPayment::query()->with('lines.account', 'lines.contact:id,name', 'lines.vendorBill:id,bill_number', 'lines.salesInvoice:id,invoice_number', 'contact', 'cashBankAccount')
             ->withExists('workspaceDisbursement')->findOrFail($id);
     }
 
@@ -115,6 +117,7 @@ class CashPaymentService
 
             $lines = $this->checkedLines($data['lines'] ?? [], (float) $data['amount'], (string) $data['payment_date'], $data['contact_id'] ?? null);
 
+            $lines = $this->subsidiaryLines->check($lines, 'debit', isset($data['contact_id']) ? (int) $data['contact_id'] : null);
             $payment->lines()->createMany(array_map(function ($ln) {
                 return array_merge($ln, [
                     'line_order' => (int) ($ln['line_order'] ?? 1),
@@ -148,7 +151,12 @@ class CashPaymentService
 
             $date = $payment->payment_date->toDateString();
             $this->withholdings->assertUnchanged($payment->lines, $date, $payment->contact_id);
+            $checked = $this->subsidiaryLines->check($payment->lines->toArray(), 'debit', ((int) $payment->contact_id) ?: null);
             $journal = $this->journal($payment);
+            $this->subsidiaryLines->record([
+                'type' => 'cash_payment', 'id' => (int) $payment->id, 'number' => (string) $payment->payment_number,
+                'date' => $payment->payment_date->toDateString(), 'journal_entry_id' => (int) $journal->id,
+            ], $checked, 'debit');
             $this->withholdings->record([
                 'direction' => TaxWithholding::MADE, 'source_type' => 'cash_payment', 'source_id' => (int) $payment->id,
                 'source_number' => $payment->payment_number, 'date' => $date, 'contact_id' => $payment->contact_id,
@@ -178,6 +186,7 @@ class CashPaymentService
             $this->guardDate((string) $payment->payment_date, 'void');
             $this->withholdings->cancel('cash_payment', (int) $payment->id);
 
+            $this->subsidiaryLines->reverse('cash_payment', (int) $payment->id, $reason);
             $journalIds = $this->voidEffectService->voidJournalsForSource('cash_payment', (int) $payment->id, $reason);
             $payment->status = 'void';
             $payment->voided_by = auth()->id();
@@ -221,6 +230,7 @@ class CashPaymentService
             if ($wasPosted) {
                 $this->guardDate((string) $payment->payment_date, 'void');
                 $this->withholdings->cancel('cash_payment', (int) $payment->id);
+                $this->subsidiaryLines->reverse('cash_payment', (int) $payment->id, 'Diedit setelah posting');
                 $this->voidEffectService->voidJournalsForSource('cash_payment', (int) $payment->id, 'Diedit setelah posting');
                 $payment->status = 'draft';
                 $payment->journal_entry_id = null;
@@ -269,7 +279,10 @@ class CashPaymentService
      */
     public function dependents(CashPayment $payment): array
     {
-        return app(TransactionDependents::class)->reconciledSource('cash_payment', (int) $payment->id);
+        return array_merge(
+            app(TransactionDependents::class)->reconciledSource('cash_payment', (int) $payment->id),
+            $this->subsidiaryLines->dependents('cash_payment', (int) $payment->id),
+        );
     }
 
     private function updateDraft(CashPayment $payment, array $data): CashPayment
@@ -279,7 +292,7 @@ class CashPaymentService
             throw ApiException::make('CASH_BANK_ACCOUNT_REQUIRED', 'Cash/bank account must be a cash/bank marked COA.', 422);
         }
 
-        $lines = $data['lines'] ?? $payment->lines()->get()->map(fn ($line) => $line->only(['account_id', 'amount', 'description', 'department_id', 'project_id', 'line_order', 'withholding_code', 'withholding_base']))->all();
+        $lines = $data['lines'] ?? $payment->lines()->get()->map(fn ($line) => $line->only(['account_id', 'amount', 'description', 'department_id', 'project_id', 'contact_id', 'vendor_bill_id', 'sales_invoice_id', 'line_order', 'withholding_code', 'withholding_base']))->all();
 
         $lines = $this->checkedLines(
             $lines,
@@ -296,6 +309,7 @@ class CashPaymentService
 
         $payment->fill($header);
         $payment->save();
+        $lines = $this->subsidiaryLines->check($lines, 'debit', ((int) $payment->contact_id) ?: null);
         $payment->lines()->delete();
         $payment->lines()->createMany(array_map(fn ($ln) => array_merge($ln, ['line_order' => (int) ($ln['line_order'] ?? 1)]), $lines));
 
@@ -360,6 +374,9 @@ class CashPaymentService
                 'line_order' => $order++,
                 'department_id' => $ln->department_id,
                 'project_id' => $ln->project_id,
+                'contact_id' => $ln->contact_id ?? $payment->contact_id,
+                'vendor_bill_id' => $ln->vendor_bill_id,
+                'sales_invoice_id' => $ln->sales_invoice_id,
             ];
         }
 

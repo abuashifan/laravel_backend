@@ -3,8 +3,11 @@
 namespace App\Modules\Journal\Models;
 
 use App\Modules\MasterData\Models\ChartOfAccount;
+use App\Modules\MasterData\Models\Contact;
 use App\Modules\MasterData\Models\Department;
 use App\Modules\MasterData\Models\Project;
+use App\Modules\Purchase\Models\VendorBill;
+use App\Modules\Sales\Models\SalesInvoice;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -22,6 +25,9 @@ class JournalEntryLine extends Model
         'account_id',
         'department_id',
         'project_id',
+        'contact_id',
+        'vendor_bill_id',
+        'sales_invoice_id',
         'description',
         'debit',
         'credit',
@@ -54,6 +60,23 @@ class JournalEntryLine extends Model
     public function project(): BelongsTo
     {
         return $this->belongsTo(Project::class, 'project_id');
+    }
+
+    public function contact(): BelongsTo
+    {
+        return $this->belongsTo(Contact::class, 'contact_id');
+    }
+
+    /** Tagihan yang dikurangi baris akun utang usaha. */
+    public function vendorBill(): BelongsTo
+    {
+        return $this->belongsTo(VendorBill::class, 'vendor_bill_id');
+    }
+
+    /** Faktur yang dikurangi baris akun piutang usaha. */
+    public function salesInvoice(): BelongsTo
+    {
+        return $this->belongsTo(SalesInvoice::class, 'sales_invoice_id');
     }
 
     public function hasDepartment(): bool

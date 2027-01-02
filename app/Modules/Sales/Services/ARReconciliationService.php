@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sales\Services;
 
+use App\Modules\Accounting\Support\ControlAccounts;
 use App\Modules\Journal\Models\JournalEntryLine;
 use App\Modules\MasterData\Models\AccountMapping;
 use App\Modules\Sales\Models\SalesInvoice;
@@ -72,7 +73,7 @@ class ARReconciliationService
             ->map(fn ($id) => (int) $id)
             ->all();
 
-        $ids = array_values(array_unique(array_filter([...$snapshotIds, ...$mappingIds])));
+        $ids = array_values(array_unique(array_filter([...$snapshotIds, ...$mappingIds, ...ControlAccounts::ids(ControlAccounts::RECEIVABLE)])));
         if ($ids === []) {
             throw ApiException::make('ACCOUNT_MAPPING_MISSING', 'Required account mapping is missing: sales.accounts_receivable', 422);
         }

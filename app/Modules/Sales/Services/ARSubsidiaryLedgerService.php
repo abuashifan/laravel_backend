@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sales\Services;
 
+use App\Modules\Accounting\Models\JournalSettlement;
 use App\Modules\Sales\Models\CustomerDeposit;
 use App\Modules\Sales\Models\CustomerDepositAllocation;
 use App\Modules\Sales\Models\SalesInvoice;
@@ -67,7 +68,7 @@ class ARSubsidiaryLedgerService
                 }
 
                 $movements = $this->calculateRunningBalance($inPeriod->all(), $opening);
-                $payments = $inPeriod->whereIn('document_type', ['sales_receipt', 'customer_deposit_allocation']);
+                $payments = $inPeriod->whereIn('document_type', ['sales_receipt', 'customer_deposit_allocation', 'journal_settlement']);
                 $invoice = $invoices->get($invoiceId);
 
                 return [
@@ -78,7 +79,7 @@ class ARSubsidiaryLedgerService
                     'status' => $invoice?->status,
                     'grand_total' => round((float) ($invoice?->grand_total ?? 0), 2),
                     'opening_balance' => $opening,
-                    'invoiced_amount' => round((float) $inPeriod->where('document_type', 'sales_invoice')->sum('debit'), 2),
+                    'invoiced_amount' => round((float) $inPeriod->whereIn('document_type', ['sales_invoice', 'journal_invoice'])->sum('debit'), 2),
                     'payment_count' => $payments->count(),
                     'paid_amount' => round((float) $payments->sum('credit'), 2),
                     'returned_amount' => round((float) $inPeriod->where('document_type', 'sales_return')->sum('credit'), 2),
@@ -165,6 +166,7 @@ class ARSubsidiaryLedgerService
             $laterMovements = collect($this->receiptMovements($laterFilters))
                 ->merge($this->depositAllocationMovements($laterFilters))
                 ->merge($this->returnMovements($laterFilters))
+                ->merge($this->journalSettlementMovements($laterFilters))
                 ->groupBy('invoice_id');
         }
 
@@ -203,8 +205,9 @@ class ARSubsidiaryLedgerService
                 // Rewind later allocations against the stored totals, including balances imported without payment history.
                 $payments = $movements->where('document_type', 'sales_receipt');
                 $laterDeposits = (float) $movements->where('document_type', 'customer_deposit_allocation')->sum('credit');
+                $laterJournals = (float) $movements->where('document_type', 'journal_settlement')->sum('credit');
                 $laterReturns = (float) $movements->where('document_type', 'sales_return')->sum('credit');
-                $row['paid_amount'] = max(0, round($row['paid_amount'] - $laterDeposits - (float) $payments->sum('cash_amount'), 2));
+                $row['paid_amount'] = max(0, round($row['paid_amount'] - $laterDeposits - $laterJournals - (float) $payments->sum('cash_amount'), 2));
                 $row['settlement_discount_amount'] = max(0, round($row['settlement_discount_amount'] - (float) $payments->sum('settlement_discount_amount'), 2));
                 $row['withheld_amount'] = max(0, round($row['withheld_amount'] - (float) $payments->sum('withheld_amount'), 2));
                 $row['returned_amount'] = max(0, round($row['returned_amount'] - $laterReturns, 2));
@@ -227,6 +230,7 @@ class ARSubsidiaryLedgerService
             ->merge($this->receiptMovements($filters))
             ->merge($this->depositAllocationMovements($filters))
             ->merge($this->returnMovements($filters))
+            ->merge($this->journalSettlementMovements($filters))
             ->merge($this->returnRefundMovements($filters));
 
         return $movements
@@ -256,14 +260,14 @@ class ARSubsidiaryLedgerService
                 optional($invoice->invoice_date)->toDateString(),
                 $invoice->customer_id,
                 $invoice->customer?->name,
-                'sales_invoice',
+                $invoice->from_journal ? 'journal_invoice' : 'sales_invoice',
                 $invoice->id,
                 $invoice->invoice_number,
-                'Sales invoice '.$invoice->invoice_number,
+                $invoice->from_journal ? trim('Piutang dari jurnal. '.$invoice->notes) : 'Sales invoice '.$invoice->invoice_number,
                 (float) $invoice->grand_total,
                 0.0,
-                'sales_invoice',
-                $invoice->id,
+                $invoice->from_journal ? (string) $invoice->source_type : 'sales_invoice',
+                $invoice->from_journal ? (int) $invoice->source_id : $invoice->id,
                 $invoice->ar_account_id,
                 $invoice->arAccount?->account_code,
                 $invoice->arAccount?->account_name,
@@ -446,6 +450,37 @@ class ARSubsidiaryLedgerService
             ->all();
     }
 
+    /** Piutang yang dikurangi lewat Jurnal Umum atau dokumen kas. */
+    private function journalSettlementMovements(array $filters): array
+    {
+        return JournalSettlement::query()
+            ->with('contact', 'account', 'salesInvoice')
+            ->where('status', 'posted')
+            ->whereNotNull('sales_invoice_id')
+            ->when($filters['customer_id'] ?? null, fn ($query, $id) => $query->where('contact_id', $id))
+            ->when($filters['invoice_id'] ?? null, fn ($query, $id) => $query->where('sales_invoice_id', $id))
+            ->when($filters['start_date'] ?? null, fn ($query, $date) => $query->where('settlement_date', '>=', $date))
+            ->when($this->endBefore($filters), fn ($query, $date) => $query->where('settlement_date', '<', $date))
+            ->get()
+            ->map(fn (JournalSettlement $row): array => $this->movement(
+                $row->settlement_date->toDateString(),
+                (int) $row->contact_id,
+                $row->contact?->name,
+                'journal_settlement',
+                $row->id,
+                $row->source_number,
+                trim('Pengurangan '.$row->salesInvoice?->invoice_number.'. '.$row->description),
+                0.0,
+                (float) $row->amount,
+                $row->source_type,
+                (int) $row->source_id,
+                (int) $row->account_id,
+                $row->account?->account_code,
+                $row->account?->account_name,
+            ) + ['invoice_id' => $row->sales_invoice_id])
+            ->all();
+    }
+
     private function invoiceBaseQuery(array $filters)
     {
         return SalesInvoice::query()
@@ -522,11 +557,12 @@ class ARSubsidiaryLedgerService
     private function movementSortOrder(string $type): int
     {
         return match ($type) {
-            'sales_invoice' => 10,
+            'sales_invoice', 'journal_invoice' => 10,
             'sales_receipt' => 20,
             'customer_deposit_allocation' => 30,
             'sales_return' => 40,
             'sales_return_refund' => 50,
+            'journal_settlement' => 35,
             default => 99,
         };
     }

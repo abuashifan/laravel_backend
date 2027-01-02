@@ -36,6 +36,9 @@ class StoreCashReceiptRequest extends FormRequest
             'lines.*.description' => ['nullable', 'string'],
             'lines.*.department_id' => ['nullable', 'integer'],
             'lines.*.project_id' => ['nullable', 'integer'],
+            'lines.*.contact_id' => ['nullable', 'integer'],
+            'lines.*.vendor_bill_id' => ['nullable', 'integer'],
+            'lines.*.sales_invoice_id' => ['nullable', 'integer'],
             'lines.*.line_order' => ['nullable', 'integer', 'min:1'],
             'metadata' => ['nullable', 'array'],
         ];

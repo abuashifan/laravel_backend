@@ -54,6 +54,7 @@ class VendorBill extends Model
         'bill_date' => 'date',
         'due_date' => 'date',
         'is_taxable' => 'boolean',
+        'from_journal' => 'boolean',
         'tax_included' => 'boolean',
         'metadata' => 'array',
         'ap_account_id' => 'integer',

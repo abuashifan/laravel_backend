@@ -23,6 +23,7 @@ class SalesSummaryReportService
 
         $query = SalesInvoice::query()
             ->whereIn('status', ['posted', 'partially_paid', 'paid'])
+            ->where('from_journal', false)
             ->when(
                 $filters['start_date'] ?? null,
                 fn ($q, $v) => $q->where('invoice_date', '>=', $v),

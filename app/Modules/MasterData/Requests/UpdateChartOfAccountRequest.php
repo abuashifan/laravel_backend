@@ -20,6 +20,7 @@ class UpdateChartOfAccountRequest extends FormRequest
             'parent_account_id' => ['nullable', 'integer'],
             'normal_balance' => ['nullable', 'in:debit,credit'],
             'is_cash_bank' => ['nullable', 'boolean'],
+            'subsidiary_type' => ['nullable', 'in:payable,receivable'],
             'is_active' => ['nullable', 'boolean'],
             'description' => ['nullable', 'string'],
         ];

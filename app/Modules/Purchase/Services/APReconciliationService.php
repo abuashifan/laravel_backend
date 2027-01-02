@@ -2,6 +2,7 @@
 
 namespace App\Modules\Purchase\Services;
 
+use App\Modules\Accounting\Support\ControlAccounts;
 use App\Modules\Journal\Models\JournalEntryLine;
 use App\Modules\MasterData\Models\AccountMapping;
 use App\Modules\Purchase\Models\VendorBill;
@@ -67,7 +68,7 @@ class APReconciliationService
             ->map(fn ($id): int => (int) $id)
             ->all();
 
-        $ids = array_values(array_unique(array_merge($snapshotIds, $mappingIds)));
+        $ids = array_values(array_unique(array_merge($snapshotIds, $mappingIds, ControlAccounts::ids(ControlAccounts::PAYABLE))));
         if ($ids === []) {
             throw ApiException::make('ACCOUNT_MAPPING_MISSING', 'Required account mapping is missing: purchase.accounts_payable', 422);
         }

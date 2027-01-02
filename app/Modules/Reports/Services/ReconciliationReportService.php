@@ -2,6 +2,7 @@
 
 namespace App\Modules\Reports\Services;
 
+use App\Modules\Accounting\Support\ControlAccounts;
 use App\Modules\Inventory\Models\StockMovementLine;
 use App\Modules\Inventory\Services\InventoryValuationService;
 use App\Modules\MasterData\Models\AccountMapping;
@@ -62,7 +63,8 @@ class ReconciliationReportService
             ];
         })->values();
 
-        return $this->reconciliationResponse($filters, $this->filterDifferences($rows, $filters), 'subledger_ar_balance', 'gl_ar_balance');
+        return $this->reconciliationResponse($filters, $this->filterDifferences($rows, $filters), 'subledger_ar_balance', 'gl_ar_balance')
+            + ['without_contact' => $this->linesWithoutContact($this->arAccountIds($filters), $filters, normal: 'debit')];
     }
 
     public function ap(array $filters = []): array
@@ -89,7 +91,8 @@ class ReconciliationReportService
             ];
         })->values();
 
-        return $this->reconciliationResponse($filters, $this->filterDifferences($rows, $filters), 'subledger_ap_balance', 'gl_ap_balance');
+        return $this->reconciliationResponse($filters, $this->filterDifferences($rows, $filters), 'subledger_ap_balance', 'gl_ap_balance')
+            + ['without_contact' => $this->linesWithoutContact($this->apAccountIds($filters), $filters, normal: 'credit')];
     }
 
     public function inventory(array $filters = []): array
@@ -312,7 +315,7 @@ class ReconciliationReportService
                 ->join('sales_invoices', 'sales_invoices.id', '=', 'customer_deposit_allocations.sales_invoice_id')
                 ->whereIn('customer_deposit_allocations.id', $this->sourceIds($rows, 'customer_deposit_allocation'))
                 ->pluck('sales_invoices.customer_id', 'customer_deposit_allocations.id'),
-        ]);
+        ], $this->journalContactBalances($accountIds, $filters, normal: 'debit'));
     }
 
     private function glApByVendor(array $filters): Collection
@@ -333,7 +336,7 @@ class ReconciliationReportService
                 ->join('vendor_bills', 'vendor_bills.id', '=', 'vendor_deposit_allocations.vendor_bill_id')
                 ->whereIn('vendor_deposit_allocations.id', $this->sourceIds($rows, 'vendor_deposit_allocation'))
                 ->pluck('vendor_bills.vendor_id', 'vendor_deposit_allocations.id'),
-        ]);
+        ], $this->journalContactBalances($accountIds, $filters, normal: 'credit'));
     }
 
     private function journalSourceBalances(array $accountIds, array $filters, string $normal): Collection
@@ -353,10 +356,10 @@ class ReconciliationReportService
 
     /**
      * @param  array<string, Collection>  $sourceEntityMaps
+     * @param  Collection<int,float>  $out  Saldo yang kontaknya tertulis di baris jurnal.
      */
-    private function balancesByEntity(Collection $rows, array $sourceEntityMaps): Collection
+    private function balancesByEntity(Collection $rows, array $sourceEntityMaps, Collection $out): Collection
     {
-        $out = collect();
         foreach ($rows as $row) {
             $type = (string) $row->source_type;
             $id = (int) $row->source_id;
@@ -370,6 +373,52 @@ class ReconciliationReportService
         }
 
         return $out;
+    }
+
+    /** Baris Jurnal Umum dan dokumen kas menyebut pemasok atau pelanggannya sendiri. */
+    private function journalContactBalances(array $accountIds, array $filters, string $normal): Collection
+    {
+        $expression = $normal === 'debit' ? 'SUM(jel.debit - jel.credit)' : 'SUM(jel.credit - jel.debit)';
+
+        return $this->baseJournalLineQuery($filters)
+            ->whereIn('jel.account_id', $accountIds)
+            ->whereIn('je.source_type', ControlAccounts::USER_SOURCES)
+            ->whereNotNull('jel.contact_id')
+            ->groupBy('jel.contact_id')
+            ->selectRaw("jel.contact_id, {$expression} as balance")
+            ->pluck('balance', 'contact_id')
+            ->map(fn ($balance): float => round((float) $balance, 2));
+    }
+
+    /**
+     * Baris akun utang/piutang usaha yang ditulis pengguna sebelum kontak diwajibkan. Nilainya ada di buku besar,
+     * tetapi tidak ada di buku pembantu siapa pun.
+     *
+     * @return array{total:float,lines:list<array<string,mixed>>}
+     */
+    private function linesWithoutContact(array $accountIds, array $filters, string $normal): array
+    {
+        $rows = $this->baseJournalLineQuery($filters)
+            ->join('chart_of_accounts as coa', 'coa.id', '=', 'jel.account_id')
+            ->whereIn('jel.account_id', $accountIds)
+            ->whereIn('je.source_type', ControlAccounts::USER_SOURCES)
+            ->whereNull('jel.contact_id')
+            ->orderBy('je.journal_date')->orderBy('jel.id')
+            ->get(['je.id as journal_entry_id', 'je.journal_number', 'je.journal_date', 'je.source_type', 'je.source_id', 'je.source_number', 'coa.account_code', 'coa.account_name', 'jel.description', 'jel.debit', 'jel.credit'])
+            ->map(fn (object $row): array => [
+                'journal_entry_id' => (int) $row->journal_entry_id,
+                'journal_number' => $row->journal_number,
+                'journal_date' => substr((string) $row->journal_date, 0, 10),
+                'source_type' => $row->source_type,
+                'source_id' => $row->source_id === null ? null : (int) $row->source_id,
+                'source_number' => $row->source_number,
+                'account_code' => $row->account_code,
+                'account_name' => $row->account_name,
+                'description' => $row->description,
+                'amount' => round(($normal === 'debit' ? 1 : -1) * ((float) $row->debit - (float) $row->credit), 2),
+            ]);
+
+        return ['total' => round((float) $rows->sum('amount'), 2), 'lines' => $rows->all()];
     }
 
     private function sourceIds(Collection $rows, string $sourceType): array
@@ -492,6 +541,7 @@ class ReconciliationReportService
         return collect()
             ->push($this->mappingAccountId(AccountMappingKey::SALES_ACCOUNTS_RECEIVABLE))
             ->merge(SalesInvoice::query()->whereNotNull('ar_account_id')->pluck('ar_account_id')->all())
+            ->merge(ControlAccounts::ids(ControlAccounts::RECEIVABLE))
             ->filter()
             ->map(fn ($id): int => (int) $id)
             ->unique()
@@ -508,6 +558,7 @@ class ReconciliationReportService
         return collect()
             ->push($this->mappingAccountId(AccountMappingKey::PURCHASE_ACCOUNTS_PAYABLE))
             ->merge(VendorBill::query()->whereNotNull('ap_account_id')->pluck('ap_account_id')->all())
+            ->merge(ControlAccounts::ids(ControlAccounts::PAYABLE))
             ->filter()
             ->map(fn ($id): int => (int) $id)
             ->unique()

@@ -96,11 +96,13 @@ class DashboardService
                 'month' => $monthStart->format('Y-m'),
                 'sales' => round((float) SalesInvoice::query()
                     ->whereIn('status', ['posted', 'partially_paid', 'paid'])
+                    ->where('from_journal', false)
                     ->whereDate('invoice_date', '>=', $monthStart->toDateString())
                     ->whereDate('invoice_date', '<=', $monthEnd->toDateString())
                     ->sum('grand_total'), 2),
                 'purchase' => round((float) VendorBill::query()
                     ->whereIn('status', ['posted', 'partially_paid', 'paid'])
+                    ->where('from_journal', false)
                     ->whereDate('bill_date', '>=', $monthStart->toDateString())
                     ->whereDate('bill_date', '<=', $monthEnd->toDateString())
                     ->sum('grand_total'), 2),

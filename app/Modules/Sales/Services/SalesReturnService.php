@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sales\Services;
 
+use App\Modules\Accounting\Support\SubsidiaryLines;
 use App\Modules\Inventory\Services\InventorySalesIntegrationService;
 use App\Modules\Journal\Models\JournalEntry;
 use App\Modules\MasterData\Models\AccountMapping;
@@ -229,6 +230,8 @@ class SalesReturnService
      */
     public function createFromSalesInvoice(SalesInvoice $invoice, array $overrides = []): SalesReturn
     {
+        SubsidiaryLines::assertOwnDocument($invoice);
+
         return DocumentLock::run($invoice, function () use ($invoice, $overrides): SalesReturn {
             $this->guardReturnableInvoice($invoice);
             $invoice->loadMissing('lines');

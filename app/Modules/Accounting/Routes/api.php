@@ -1,6 +1,7 @@
 <?php
 
 use App\Modules\Accounting\Controllers\AccountMappingHealthController;
+use App\Modules\Accounting\Controllers\ControlAccountController;
 use App\Modules\Accounting\Controllers\DocumentEditLockController;
 use App\Modules\Accounting\Controllers\DocumentHistoryController;
 use App\Modules\Accounting\Controllers\FiscalYearClosingController;
@@ -23,6 +24,11 @@ Route::middleware(['auth:sanctum', 'company.access'])->prefix('accounting')->gro
     Route::get('/document-history/{type}/{id}', [DocumentHistoryController::class, 'show'])
         ->where(['type' => '[a-z_]+', 'id' => '[0-9]+'])
         ->middleware('permission:audit.document_history.view');
+
+    // Dipakai formulir Jurnal Umum, Pembayaran Lainnya, dan Penerimaan Lainnya.
+    $writers = 'permission:accounting.journals.view|accounting.journals.create|cash_bank.payments.view|cash_bank.payments.create|cash_bank.receipts.view|cash_bank.receipts.create';
+    Route::get('/control-accounts', [ControlAccountController::class, 'index'])->middleware($writers);
+    Route::get('/control-accounts/open-documents', [ControlAccountController::class, 'openDocuments'])->middleware($writers);
 
     Route::get('/fiscal-years/{id}/closing-preview', [FiscalYearClosingController::class, 'preview'])
         ->middleware('permission:accounting.fiscal_year.view');

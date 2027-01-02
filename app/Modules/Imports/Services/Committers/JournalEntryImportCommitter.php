@@ -2,6 +2,7 @@
 
 namespace App\Modules\Imports\Services\Committers;
 
+use App\Modules\Accounting\Support\ControlAccounts;
 use App\Modules\Imports\Models\ImportBatch;
 use App\Modules\Imports\Models\ImportRow;
 use App\Modules\Journal\Models\JournalEntry;
@@ -74,6 +75,8 @@ class JournalEntryImportCommitter implements ImportProfileCommitter, ValidatesIm
                 $errors['account_code'][] = "Akun dengan kode '{$accountCode}' tidak ditemukan atau tidak aktif.";
             } elseif ($account->children()->exists()) {
                 $errors['account_code'][] = "Akun '{$accountCode}' adalah akun induk. Posting hanya bisa ke akun daun (leaf account).";
+            } elseif (isset(ControlAccounts::types()[(int) $account->id])) {
+                $errors['account_code'][] = "Akun '{$accountCode}' adalah akun utang/piutang usaha yang wajib punya pemasok atau pelanggan. Catat lewat Jurnal Umum, atau impor sebagai faktur.";
             }
         }
 

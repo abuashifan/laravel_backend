@@ -215,6 +215,7 @@ class IncomeVatDifferenceService
     private function invoiceQuery(string $start, string $end): Builder
     {
         return DB::connection('tenant')->table('sales_invoices as si')
+            ->where('si.from_journal', false)
             ->whereIn('si.status', OutputVatReportService::POSTED_STATUSES)
             ->whereDate('si.invoice_date', '>=', $start)->whereDate('si.invoice_date', '<=', $end);
     }

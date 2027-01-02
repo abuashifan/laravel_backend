@@ -29,6 +29,7 @@ class ChartOfAccount extends Model
         'normal_balance',
         'cash_flow_section',
         'is_cash_bank',
+        'subsidiary_type',
         'is_active',
         'is_system_default',
         'description',
