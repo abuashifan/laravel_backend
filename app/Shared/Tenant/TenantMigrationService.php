@@ -75,7 +75,8 @@ class TenantMigrationService
         $failedCount = 0;
 
         foreach ($tenantDatabases as $tenantDatabase) {
-            $company = Company::query()->find($tenantDatabase->company_id);
+            // Perusahaan terhapus masih bisa dipulihkan, jadi datanya ikut diperbarui sampai dibuang permanen.
+            $company = Company::withTrashed()->find($tenantDatabase->company_id);
             $databaseName = (string) $tenantDatabase->database_name;
 
             if (! $company) {

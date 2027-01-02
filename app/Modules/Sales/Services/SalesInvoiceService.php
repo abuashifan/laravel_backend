@@ -24,6 +24,7 @@ use App\Shared\Audit\AuditLogService;
 use App\Shared\DocumentNumbering\DocumentNumberService;
 use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
+use App\Shared\SourceDocument\OrderMovementGuard;
 use App\Shared\SourceDocument\SourceLineLinks;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\DocumentLock;
@@ -105,6 +106,7 @@ class SalesInvoiceService
         $this->ensureCustomerExists((int) $data['customer_id']);
         app(BusinessReferenceValidator::class)->paymentTerm(isset($data['payment_term_id']) ? (int) $data['payment_term_id'] : null);
         $data = $this->paymentTermDueDateService->apply($data, 'invoice_date', (int) $data['customer_id']);
+        OrderMovementGuard::assertCanBillFromOrder(OrderMovementGuard::SALES, $data);
 
         return DB::connection('tenant')->transaction(function () use ($company, $data, $options) {
             $lines = $this->normalizeLines((array) $data['lines'], fn (array $line): array => [
@@ -402,6 +404,7 @@ class SalesInvoiceService
                 'customer_id' => $proforma->customer_id,
                 'customer_address' => $proforma->customer_address,
                 'proforma_invoice_id' => $proforma->id,
+                'sales_order_id' => $proforma->sales_order_id,
                 'salesperson_id' => $proforma->salesperson_id,
                 'currency_code' => $proforma->currency_code,
                 'exchange_rate' => $proforma->exchange_rate,
@@ -419,6 +422,8 @@ class SalesInvoiceService
                     'department_id', 'project_id', 'sort_order', 'metadata',
                 ]), [
                     'proforma_invoice_line_id' => $line->id,
+                    // Pesanan asalnya ikut dihitung sudah difaktur, supaya tidak bisa difaktur sekali lagi.
+                    'sales_order_line_id' => $line->source_line_type === 'sales_order_line' ? $line->source_line_id : null,
                     'source_line_type' => 'proforma_invoice_line',
                     'source_line_id' => $line->id,
                 ]))->toArray(),
@@ -460,6 +465,7 @@ class SalesInvoiceService
             DocumentLock::source(DeliveryOrder::class, $invoice->delivery_order_id, 'Pengiriman');
             $this->validateSourceRemainingQuantities($invoice);
             if (! $invoice->delivery_order_id) {
+                OrderMovementGuard::assertNotMoved(OrderMovementGuard::SALES, (int) $invoice->id, $invoice->lines);
                 $this->validateStockWarehousesForSalesLines($invoice->lines->toArray());
             }
             if ($appliedDownPaymentAmount !== null) {

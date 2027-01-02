@@ -13,6 +13,7 @@ use App\Shared\Audit\AuditLogService;
 use App\Shared\DocumentNumbering\DocumentNumberService;
 use App\Shared\DocumentNumbering\DocumentType;
 use App\Shared\Exceptions\ApiException;
+use App\Shared\SourceDocument\OrderMovementGuard;
 use App\Shared\SourceDocument\SourceLineLinks;
 use App\Shared\Tenant\TenantContext;
 use App\Shared\TransactionLifecycle\ChangesTransactionDocuments;
@@ -67,7 +68,11 @@ class PurchaseOrderService
         // Untuk pilihan "Dari Purchase Order" di penerimaan barang: hanya pesanan yang masih punya sisa barang diterima.
         if (! empty($filters['receivable'])) {
             $query->whereIn('status', ['confirmed', 'partially_received', 'partially_billed', 'billed'])
-                ->whereHas('lines', fn ($lines) => $lines->whereColumn('received_quantity', '<', 'quantity'));
+                ->whereHas('lines', function ($lines): void {
+                    // Yang sudah difaktur langsung atau sudah ada di penerimaan draft tidak ditawarkan lagi.
+                    [$taken, $bindings] = OrderMovementGuard::takenSql(OrderMovementGuard::PURCHASE);
+                    $lines->whereRaw("quantity > received_quantity + {$taken}", $bindings);
+                });
         }
 
         return $this->applyListQuery($query, $filters);
@@ -105,6 +110,9 @@ class PurchaseOrderService
     private function withEditableFlag(PurchaseOrder $order): PurchaseOrder
     {
         $order->setAttribute('is_editable', $this->isEditable($order));
+        $taken = OrderMovementGuard::taken(OrderMovementGuard::PURCHASE, $order->lines->modelKeys());
+        $order->setAttribute('can_bill_directly', OrderMovementGuard::movementNumbers(OrderMovementGuard::PURCHASE, (int) $order->id) === []);
+        $order->setAttribute('can_receive', $order->lines->contains(fn ($line): bool => round((float) $line->quantity - (float) $line->received_quantity - ($taken[$line->id] ?? 0.0), 4) > 0));
 
         return $order;
     }

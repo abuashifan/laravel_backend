@@ -46,9 +46,10 @@ class SourceDocumentPickerService
                 'number' => 'order_number',
                 'date' => 'order_date',
                 'partner' => 'customer_id',
-                'statuses' => ['confirmed', 'partially_delivered'],
+                'statuses' => ['confirmed', 'partially_delivered', 'partially_invoiced'],
                 'line_source' => 'sales_order_line',
                 'remaining' => ['quantity', 'delivered_quantity'],
+                'less_taken' => OrderMovementGuard::SALES,
             ],
             'proforma_invoice' => [
                 'model' => ProformaInvoice::class,
@@ -72,6 +73,17 @@ class SourceDocumentPickerService
                 'remaining' => ['quantity', 'invoiced_quantity'],
                 'with' => ['salesOrder', 'lines.salesOrderLine', 'lines.product', 'lines.unit'],
             ],
+            'sales_order' => [
+                'model' => SalesOrder::class,
+                'lines' => 'lines',
+                'number' => 'order_number',
+                'date' => 'order_date',
+                'partner' => 'customer_id',
+                'statuses' => ['confirmed', 'partially_invoiced'],
+                'line_source' => 'sales_order_line',
+                'remaining' => ['quantity', 'invoiced_quantity'],
+                'without_movement' => OrderMovementGuard::SALES,
+            ],
         ],
         'purchase.orders' => [
             'purchase_request' => [
@@ -92,9 +104,10 @@ class SourceDocumentPickerService
                 'number' => 'order_number',
                 'date' => 'order_date',
                 'partner' => 'vendor_id',
-                'statuses' => ['confirmed', 'partially_received'],
+                'statuses' => ['confirmed', 'partially_received', 'partially_billed'],
                 'line_source' => 'purchase_order_line',
                 'remaining' => ['quantity', 'received_quantity'],
+                'less_taken' => OrderMovementGuard::PURCHASE,
             ],
         ],
         'purchase.bills' => [
@@ -108,6 +121,17 @@ class SourceDocumentPickerService
                 'line_source' => 'goods_receipt_line',
                 'remaining' => ['quantity', 'billed_quantity'],
                 'with' => ['purchaseOrder', 'lines.purchaseOrderLine', 'lines.product', 'lines.unit'],
+            ],
+            'purchase_order' => [
+                'model' => PurchaseOrder::class,
+                'lines' => 'lines',
+                'number' => 'order_number',
+                'date' => 'order_date',
+                'partner' => 'vendor_id',
+                'statuses' => ['confirmed', 'partially_billed'],
+                'line_source' => 'purchase_order_line',
+                'remaining' => ['quantity', 'billed_quantity'],
+                'without_movement' => OrderMovementGuard::PURCHASE,
             ],
         ],
     ];
@@ -229,9 +253,16 @@ class SourceDocumentPickerService
 
     private function documentLines(Model $document, string $sourceType, array $definition): array
     {
+        if (isset($definition['without_movement']) && OrderMovementGuard::movementNumbers($definition['without_movement'], (int) $document->getKey()) !== []) {
+            return [];
+        }
+        $taken = isset($definition['less_taken'])
+            ? OrderMovementGuard::taken($definition['less_taken'], $document->getRelation($definition['lines'])->modelKeys())
+            : [];
+
         return $document->getRelation($definition['lines'])
-            ->map(function (Model $line, int $index) use ($sourceType, $definition): ?array {
-                $quantity = $this->remainingQuantity($line, $definition);
+            ->map(function (Model $line, int $index) use ($sourceType, $definition, $taken): ?array {
+                $quantity = round($this->remainingQuantity($line, $definition) - ($taken[$line->getKey()] ?? 0.0), 4);
                 if ($quantity <= 0) {
                     return null;
                 }
